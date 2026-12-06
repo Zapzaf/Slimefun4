@@ -4,6 +4,7 @@ This file lists everything this fork changes compared to the upstream
 [Slimefun4](https://github.com/Slimefun/Slimefun4) `experimental` branch (base commit `5374034c8`).
 The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork leaves untouched.
 
+- [v4.9-fork.10 (6 Dec 2026)](#v49-fork10-6-dec-2026)
 - [v4.9-fork.9 (19 Nov 2026)](#v49-fork9-19-nov-2026)
 - [v4.9-fork.8 (19 Nov 2026)](#v49-fork8-19-nov-2026)
 - [v4.9-fork.7 (17 Nov 2026)](#v49-fork7-17-nov-2026)
@@ -18,6 +19,15 @@ The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork le
   - [Build and test changes](#build-and-test-changes)
   - [Known issues](#known-issues)
   - [Which jar to use](#which-jar-to-use)
+
+## v4.9-fork.10 (6 Dec 2026)
+
+#### Fixes
+* Ancient Pedestal: items placed on a pedestal now come back exactly as they went down. Before, the pedestal
+  wiped the item's lore, so custom enchantments shown in lore disappeared, and Magical/Ender Lumps lost their
+  "Tier: I" line and no longer stacked with other lumps of the same ID. The same exact item is used for altar
+  recipes and dropped when the pedestal is broken.
+* Items that were already on a pedestal before this update, or already lost their lore, are not repaired.
 
 ## v4.9-fork.9 (19 Nov 2026)
 

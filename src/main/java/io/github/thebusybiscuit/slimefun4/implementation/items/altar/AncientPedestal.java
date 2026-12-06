@@ -1,6 +1,7 @@
 package io.github.thebusybiscuit.slimefun4.implementation.items.altar;
 
 import java.util.Optional;
+import java.util.logging.Level;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -8,6 +9,7 @@ import javax.annotation.ParametersAreNonnullByDefault;
 
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
 import org.bukkit.block.Block;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
@@ -15,10 +17,10 @@ import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.util.Vector;
 
 import io.github.bakedlibs.dough.common.ChatColors;
-import io.github.bakedlibs.dough.items.CustomItemStack;
 import io.github.bakedlibs.dough.items.ItemUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemSpawnReason;
@@ -53,6 +55,8 @@ import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 public class AncientPedestal extends SimpleSlimefunItem<BlockDispenseHandler> implements NotHopperable {
 
     public static final String ITEM_PREFIX = ChatColors.color("&dALTAR &3Probe - &e");
+
+    private static final NamespacedKey ORIGINAL_ITEM_KEY = new NamespacedKey(Slimefun.instance(), "ancient_pedestal_original_item");
 
     @ParametersAreNonnullByDefault
     public AncientPedestal(ItemGroup itemGroup, SlimefunItemStack item, RecipeType recipeType, ItemStack[] recipe, ItemStack recipeOutput) {
@@ -140,6 +144,18 @@ public class AncientPedestal extends SimpleSlimefunItem<BlockDispenseHandler> im
     }
 
     public @Nonnull ItemStack getOriginalItemStack(@Nonnull Item item) {
+        // Items placed by this version carry an exact copy of what the player put down
+        byte[] original = item.getItemStack().getItemMeta().getPersistentDataContainer().get(ORIGINAL_ITEM_KEY, PersistentDataType.BYTE_ARRAY);
+
+        if (original != null) {
+            try {
+                return ItemStack.deserializeBytes(original);
+            } catch (Exception x) {
+                Slimefun.logger().log(Level.WARNING, x, () -> "Could not restore the item on an Ancient Pedestal, falling back to its display copy");
+            }
+        }
+
+        // Items placed before that: rebuild from the display copy
         ItemStack stack = item.getItemStack().clone();
         ItemMeta im = stack.getItemMeta();
         String customName = item.getCustomName();
@@ -157,8 +173,16 @@ public class AncientPedestal extends SimpleSlimefunItem<BlockDispenseHandler> im
     public void placeItem(@Nonnull Player p, @Nonnull Block b) {
         ItemStack hand = p.getInventory().getItemInMainHand();
         String displayName = ITEM_PREFIX + System.nanoTime();
-        ItemStack displayItem = CustomItemStack.create(hand, displayName);
-        displayItem.setAmount(1);
+        ItemStack original = hand.clone();
+        original.setAmount(1);
+
+        // Only rename the display copy: its lore (e.g. "Tier: I" on Magical Lumps, custom enchantments)
+        // must stay, and the exact original is stored so it comes back unchanged.
+        ItemStack displayItem = original.clone();
+        ItemMeta displayMeta = displayItem.getItemMeta();
+        displayMeta.setDisplayName(displayName);
+        displayMeta.getPersistentDataContainer().set(ORIGINAL_ITEM_KEY, PersistentDataType.BYTE_ARRAY, original.serializeAsBytes());
+        displayItem.setItemMeta(displayMeta);
 
         // Get the display name of the original Item in the Player's hand
         String nametag = ItemUtils.getItemName(hand);
