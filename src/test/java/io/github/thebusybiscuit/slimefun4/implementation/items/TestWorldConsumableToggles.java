@@ -10,6 +10,7 @@ import org.bukkit.World;
 import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.Event;
 import org.bukkit.event.entity.FoodLevelChangeEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemBreakEvent;
@@ -39,6 +40,7 @@ import io.github.thebusybiscuit.slimefun4.implementation.items.food.Juice;
 import io.github.thebusybiscuit.slimefun4.implementation.items.magical.talismans.Talisman;
 import io.github.thebusybiscuit.slimefun4.implementation.items.medical.Bandage;
 import io.github.thebusybiscuit.slimefun4.implementation.items.medical.Splint;
+import io.github.thebusybiscuit.slimefun4.implementation.items.medical.Vitamins;
 import io.github.thebusybiscuit.slimefun4.implementation.listeners.BackpackListener;
 import io.github.thebusybiscuit.slimefun4.implementation.listeners.CoolerListener;
 import io.github.thebusybiscuit.slimefun4.test.TestUtilities;
@@ -56,6 +58,7 @@ class TestWorldConsumableToggles {
     private static Juice juice;
     private static Bandage bandage;
     private static Splint splint;
+    private static Vitamins vitamins;
     private static Cooler cooler;
     private static CoolerListener coolerListener;
 
@@ -88,6 +91,10 @@ class TestWorldConsumableToggles {
         SlimefunItemStack splintItem = new SlimefunItemStack("WORLD_TEST_SPLINT", Material.STICK, "&cSplint");
         splint = new Splint(group, splintItem, RecipeType.NULL, new ItemStack[9], new ItemStack(Material.STICK));
         splint.register(plugin);
+
+        SlimefunItemStack vitaminsItem = new SlimefunItemStack("WORLD_TEST_VITAMINS", Material.NETHER_WART, "&cVitamins");
+        vitamins = new Vitamins(group, vitaminsItem, RecipeType.NULL, new ItemStack[9]);
+        vitamins.register(plugin);
 
         SlimefunItemStack coolerItem = new SlimefunItemStack("WORLD_TEST_COOLER", Material.SNOWBALL, "&6Cooler", "", "&7ID: <ID>");
         cooler = new Cooler(18, group, coolerItem, RecipeType.NULL, new ItemStack[9]);
@@ -146,6 +153,21 @@ class TestWorldConsumableToggles {
         p.getInventory().setItemInMainHand(item.getItem().clone().asQuantity(3));
         PlayerInteractEvent interact = new PlayerInteractEvent(p, Action.RIGHT_CLICK_AIR, p.getInventory().getItemInMainHand(), null, BlockFace.SELF, EquipmentSlot.HAND);
         handler.onRightClick(new PlayerRightClickEvent(interact));
+    }
+
+    @Test
+    void vitaminsAreNotPlantedWhenDisabled() throws Exception {
+        Player a = playerIn(worldA);
+        a.setFireTicks(100);
+        a.getInventory().setItemInMainHand(vitamins.getItem().clone().asQuantity(3));
+        PlayerInteractEvent interact = new PlayerInteractEvent(a, Action.RIGHT_CLICK_BLOCK, a.getInventory().getItemInMainHand(), a.getWorld().getBlockAt(0, 63, 0), BlockFace.UP, EquipmentSlot.HAND);
+        PlayerRightClickEvent event = new PlayerRightClickEvent(interact);
+        vitamins.getItemHandler().onRightClick(event);
+
+        // No effect, nothing consumed, but the item still cannot be planted as vanilla nether wart
+        Assertions.assertEquals(100, a.getFireTicks());
+        Assertions.assertEquals(3, a.getInventory().getItemInMainHand().getAmount());
+        Assertions.assertEquals(Event.Result.DENY, event.useItem());
     }
 
     @Test

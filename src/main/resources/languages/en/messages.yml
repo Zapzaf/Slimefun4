@@ -39,6 +39,10 @@ commands:
     running: '&7Running debug mode with test: &6%test%'
     disabled: '&7Disabled debug mode.'
 
+  worlds:
+    description: Reloads the per-world Slimefun settings
+    usage: '&cUsage: /sf worlds reload'
+    reloaded: '&aReloaded Slimefun settings for %worlds% worlds'
 placeholderapi:
   profile-loading: 'Loading...'
 

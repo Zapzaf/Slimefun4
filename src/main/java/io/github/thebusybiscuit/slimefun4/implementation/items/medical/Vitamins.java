@@ -29,6 +29,7 @@ public class Vitamins extends MedicalSupply<ItemUseHandler> {
             Player p = e.getPlayer();
 
             if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+                e.cancel();
                 return;
             }
 

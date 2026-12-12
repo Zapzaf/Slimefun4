@@ -4,6 +4,7 @@ This file lists everything this fork changes compared to the upstream
 [Slimefun4](https://github.com/Slimefun/Slimefun4) `experimental` branch (base commit `5374034c8`).
 The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork leaves untouched.
 
+- [v4.9-fork.12 (13 Dec 2026)](#v49-fork12-13-dec-2026)
 - [v4.9-fork.11 (12 Dec 2026)](#v49-fork11-12-dec-2026)
   - [Operational notes for server admins](#operational-notes-for-server-admins)
 - [v4.9-fork.10 (6 Dec 2026)](#v49-fork10-6-dec-2026)
@@ -21,6 +22,52 @@ The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork le
   - [Build and test changes](#build-and-test-changes)
   - [Known issues](#known-issues)
   - [Which jar to use](#which-jar-to-use)
+
+## v4.9-fork.12 (13 Dec 2026)
+
+#### Changes
+* Per-world disabling: each world's file `plugins/Slimefun/world-settings/<world>.yml` now has four short keys. A new
+  world file (also for worlds created later, e.g. by Multiverse) contains only these:
+
+  ```yaml
+  enabled: true                  # false switches Slimefun off in this world
+  disabled-items: [JETPACK, NUCLEAR_REACTOR]
+  disabled-addons: [ExoticGarden]
+  disabled-effects: [RADIATION, TALISMANS]
+  ```
+
+  * `enabled` (default `true`): `false` disables everything of Slimefun in this world
+  * `disabled-items` (default empty): Slimefun item IDs (not case-sensitive in the file, IDs are upper case)
+  * `disabled-addons` (default empty): addon names (not case-sensitive); every item of that addon is disabled
+  * `disabled-effects` (default empty): any of `RADIATION`, `ARMOR_EFFECTS`, `TALISMANS`, `CONSUMABLE_EFFECTS`
+* Disabled items are hidden from the Slimefun Guide, cannot be used or placed in that world, and machines that are
+  already placed are paused (see below)
+* Disabled effects stop silently, with no message to the player, and only in that world. Players in other worlds are
+  not affected:
+  * `RADIATION`: no radiation exposure, damage or symptoms from radioactive items. Items can still be carried
+  * `ARMOR_EFFECTS`: no potion effects from Slimefun armor (goggles, boots, hazmat, solar helmet charging, rainbow
+    armor). The armor can still be worn as normal armor
+  * `TALISMANS`: talismans do not trigger and are not used up. They stay in the inventory
+  * `CONSUMABLE_EFFECTS`: no potion effects or healing from Slimefun food, juices, medicine, bandages, splints and the
+    Cooler's auto-feeding. Food keeps its vanilla food value
+* Paused machines: a placed machine or generator of an item that is disabled in its world does not tick. Its block
+  data, energy and inventory are not changed or deleted. When the item is enabled again, the machine continues where
+  it stopped
+* Fixed disabling a whole addon: `disabled-addons` (or the old `<addon>.enabled: false` line) now disables every item
+  of that addon in that world. Before, this switch did not work for addons
+* New command `/sf worlds reload` (permission `slimefun.command.worlds`, default op): re-reads all world files
+  without a restart and tells you for how many worlds it did that. Changes to the files only apply after this command
+  (or a restart)
+* Old files keep working: the previous per-item lines (`<addon>.<ITEM_ID>: false` and `<addon>.enabled: false`) still
+  disable what they say. Lines are never removed from your files, only the missing list keys are added (empty), and
+  `true` lines disable nothing
+* Mistakes are reported once per world and load as a warning in the console: unknown item IDs, addon names or effect
+  names are ignored. A value in `enabled` that is not `true` or `false` (e.g. a typo like `fasle`) logs a warning and
+  keeps the world switched on, so a typo can not disable Slimefun in a world
+
+#### Tests
+* `TestPausedMachines`, `TestWorldsCommand`, `TestPerWorldSettingsService`, `TestWorldSettings`,
+  `TestWorldEffectToggles` and `TestWorldConsumableToggles`
 
 ## v4.9-fork.11 (12 Dec 2026)
 

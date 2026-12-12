@@ -73,6 +73,9 @@ permissions:
   slimefun.command.debug:
     description: Allows you to do /sf debug
     default: op
+  slimefun.command.worlds:
+    description: Allows you to do /sf worlds reload
+    default: op
   slimefun.android.bypass:
     description: Allows you to edit other Players Androids
     default: op

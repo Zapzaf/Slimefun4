@@ -213,7 +213,8 @@ public class TickerTask implements Runnable {
         Config data = BlockStorage.getLocationInfo(l);
         SlimefunItem item = SlimefunItem.getById(data.getString("id"));
 
-        if (item != null && item.getBlockTicker() != null) {
+        // Machines of items that are disabled in this world are paused: no tick, and their data stays untouched
+        if (item != null && item.getBlockTicker() != null && !item.isDisabledIn(l.getWorld())) {
             try {
                 if (item.getBlockTicker().isSynchronized()) {
                     Slimefun.getProfiler().scheduleEntries(1);
