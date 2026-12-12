@@ -1,5 +1,6 @@
 package io.github.thebusybiscuit.slimefun4.implementation.items.medical;
 
+import io.github.thebusybiscuit.slimefun4.implementation.items.ConsumableEffects;
 import javax.annotation.Nonnull;
 import javax.annotation.ParametersAreNonnullByDefault;
 
@@ -29,6 +30,10 @@ public class Splint extends SimpleSlimefunItem<ItemUseHandler> {
     public @Nonnull ItemUseHandler getItemHandler() {
         return e -> {
             Player p = e.getPlayer();
+
+            if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+                return;
+            }
 
             // Player is neither burning nor injured
             if (p.getFireTicks() <= 0 && p.getHealth() >= p.getAttribute(VersionedAttribute.MAX_HEALTH).getValue()) {

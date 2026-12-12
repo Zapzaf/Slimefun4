@@ -1,5 +1,6 @@
 package io.github.thebusybiscuit.slimefun4.implementation.items.medical;
 
+import io.github.thebusybiscuit.slimefun4.implementation.items.ConsumableEffects;
 import javax.annotation.ParametersAreNonnullByDefault;
 
 import org.bukkit.Effect;
@@ -40,6 +41,10 @@ public class Bandage extends SimpleSlimefunItem<ItemUseHandler> {
     public ItemUseHandler getItemHandler() {
         return e -> {
             Player p = e.getPlayer();
+
+            if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+                return;
+            }
 
             // Player is neither burning nor injured
             if (p.getFireTicks() <= 0 && p.getHealth() >= p.getAttribute(VersionedAttribute.MAX_HEALTH).getValue()) {

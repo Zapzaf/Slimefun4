@@ -1,5 +1,6 @@
 package io.github.thebusybiscuit.slimefun4.implementation.items.food;
 
+import io.github.thebusybiscuit.slimefun4.implementation.items.ConsumableEffects;
 import javax.annotation.ParametersAreNonnullByDefault;
 
 import org.bukkit.inventory.ItemStack;
@@ -34,7 +35,11 @@ public class MeatJerky extends SimpleSlimefunItem<ItemConsumptionHandler> {
 
     @Override
     public ItemConsumptionHandler getItemHandler() {
-        return (e, p, item) -> p.setSaturation(p.getSaturation() + saturation.getValue());
+        return (e, p, item) -> {
+            if (ConsumableEffects.areConsumableEffectsEnabled(p)) {
+                p.setSaturation(p.getSaturation() + saturation.getValue());
+            }
+        };
     }
 
 }

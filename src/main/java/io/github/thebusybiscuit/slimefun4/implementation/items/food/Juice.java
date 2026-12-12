@@ -1,5 +1,6 @@
 package io.github.thebusybiscuit.slimefun4.implementation.items.food;
 
+import io.github.thebusybiscuit.slimefun4.implementation.items.ConsumableEffects;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -63,10 +64,12 @@ public class Juice extends SimpleSlimefunItem<ItemConsumptionHandler> {
              * Fix for Saturation on potions is no longer working,
              * Minecraft has been broken when it comes to Saturation potions for a long time
              */
-            for (PotionEffect effect : effects) {
-                if (effect.getType() == PotionEffectType.SATURATION || effect.getType() == PotionEffectType.ABSORPTION) {
-                    p.addPotionEffect(effect);
-                    break;
+            if (ConsumableEffects.areConsumableEffectsEnabled(p)) {
+                for (PotionEffect effect : effects) {
+                    if (effect.getType() == PotionEffectType.SATURATION || effect.getType() == PotionEffectType.ABSORPTION) {
+                        p.addPotionEffect(effect);
+                        break;
+                    }
                 }
             }
 

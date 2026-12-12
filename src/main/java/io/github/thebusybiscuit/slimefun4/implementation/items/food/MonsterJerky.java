@@ -1,5 +1,6 @@
 package io.github.thebusybiscuit.slimefun4.implementation.items.food;
 
+import io.github.thebusybiscuit.slimefun4.implementation.items.ConsumableEffects;
 import javax.annotation.ParametersAreNonnullByDefault;
 
 import org.bukkit.inventory.ItemStack;
@@ -30,13 +31,19 @@ public class MonsterJerky extends SimpleSlimefunItem<ItemConsumptionHandler> {
 
     @Override
     public ItemConsumptionHandler getItemHandler() {
-        return (e, p, item) -> Slimefun.runSync(() -> {
-            if (p.hasPotionEffect(PotionEffectType.HUNGER)) {
-                p.removePotionEffect(PotionEffectType.HUNGER);
+        return (e, p, item) -> {
+            if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+                return;
             }
 
-            p.addPotionEffect(new PotionEffect(PotionEffectType.SATURATION, 5, 0));
-        }, 1L);
+            Slimefun.runSync(() -> {
+                if (p.hasPotionEffect(PotionEffectType.HUNGER)) {
+                    p.removePotionEffect(PotionEffectType.HUNGER);
+                }
+
+                p.addPotionEffect(new PotionEffect(PotionEffectType.SATURATION, 5, 0));
+            }, 1L);
+        };
     }
 
 }

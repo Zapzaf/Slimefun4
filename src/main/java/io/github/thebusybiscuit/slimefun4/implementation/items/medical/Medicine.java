@@ -1,5 +1,6 @@
 package io.github.thebusybiscuit.slimefun4.implementation.items.medical;
 
+import io.github.thebusybiscuit.slimefun4.implementation.items.ConsumableEffects;
 import javax.annotation.ParametersAreNonnullByDefault;
 
 import org.bukkit.inventory.ItemStack;
@@ -20,6 +21,10 @@ public class Medicine extends MedicalSupply<ItemConsumptionHandler> {
     @Override
     public ItemConsumptionHandler getItemHandler() {
         return (e, p, item) -> {
+            if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+                return;
+            }
+
             p.setFireTicks(0);
             clearNegativeEffects(p);
             RadiationUtils.clearExposure(p);

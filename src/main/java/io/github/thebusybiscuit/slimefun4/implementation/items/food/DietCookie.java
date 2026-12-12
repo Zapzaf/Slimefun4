@@ -1,5 +1,6 @@
 package io.github.thebusybiscuit.slimefun4.implementation.items.food;
 
+import io.github.thebusybiscuit.slimefun4.implementation.items.ConsumableEffects;
 import javax.annotation.Nonnull;
 import javax.annotation.ParametersAreNonnullByDefault;
 
@@ -35,6 +36,10 @@ public class DietCookie extends SimpleSlimefunItem<ItemConsumptionHandler> {
     @Override
     public @Nonnull ItemConsumptionHandler getItemHandler() {
         return (e, p, item) -> {
+            if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+                return;
+            }
+
             Slimefun.getLocalization().sendMessage(p, "messages.diet-cookie");
             SoundEffect.DIET_COOKIE_CONSUME_SOUND.playFor(p);
 

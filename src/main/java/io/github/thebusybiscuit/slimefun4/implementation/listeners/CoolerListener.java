@@ -1,5 +1,6 @@
 package io.github.thebusybiscuit.slimefun4.implementation.listeners;
 
+import io.github.thebusybiscuit.slimefun4.implementation.items.ConsumableEffects;
 import javax.annotation.Nonnull;
 import javax.annotation.ParametersAreNonnullByDefault;
 
@@ -66,6 +67,10 @@ public class CoolerListener implements Listener {
     private void checkAndConsume(@Nonnull Player p) {
         if (cooler == null || cooler.isDisabled()) {
             // Do not proceed if the Cooler was disabled
+            return;
+        }
+
+        if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
             return;
         }
 

@@ -1,5 +1,6 @@
 package io.github.thebusybiscuit.slimefun4.implementation.items.food;
 
+import io.github.thebusybiscuit.slimefun4.implementation.items.ConsumableEffects;
 import javax.annotation.Nonnull;
 import javax.annotation.ParametersAreNonnullByDefault;
 
@@ -45,6 +46,10 @@ public class MagicSugar extends SimpleSlimefunItem<ItemUseHandler> {
             }
 
             Player p = e.getPlayer();
+
+            if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+                return;
+            }
 
             if (p.getGameMode() != GameMode.CREATIVE) {
                 ItemUtils.consumeItem(e.getItem(), false);

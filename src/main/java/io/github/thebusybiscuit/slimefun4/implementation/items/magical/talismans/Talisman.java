@@ -1,5 +1,6 @@
 package io.github.thebusybiscuit.slimefun4.implementation.items.magical.talismans;
 
+import io.github.thebusybiscuit.slimefun4.api.worlds.SlimefunEffect;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -175,6 +176,10 @@ public class Talisman extends SlimefunItem {
         Player p = getPlayerByEventType(e);
 
         if (p == null || !talisman.canEffectsBeApplied(p)) {
+            return false;
+        }
+
+        if (!Slimefun.getWorldSettingsService().isEffectEnabled(p.getWorld(), SlimefunEffect.TALISMANS)) {
             return false;
         }
 
