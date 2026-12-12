@@ -4,6 +4,7 @@ import io.github.bakedlibs.dough.common.ChatColors;
 import io.github.thebusybiscuit.slimefun4.api.events.RadiationDamageEvent;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerProfile;
+import io.github.thebusybiscuit.slimefun4.api.worlds.SlimefunEffect;
 import io.github.thebusybiscuit.slimefun4.core.attributes.ProtectionType;
 import io.github.thebusybiscuit.slimefun4.core.attributes.RadiationSymptom;
 import io.github.thebusybiscuit.slimefun4.core.attributes.Radioactive;
@@ -47,7 +48,8 @@ public class RadiationTask extends AbstractArmorTask {
         }
 
         int exposureTotal = 0;
-        if (!profile.hasFullProtectionAgainst(ProtectionType.RADIATION)
+        if (Slimefun.getWorldSettingsService().isEffectEnabled(p.getWorld(), SlimefunEffect.RADIATION)
+                && !profile.hasFullProtectionAgainst(ProtectionType.RADIATION)
                 && p.getGameMode() != GameMode.CREATIVE
                 && p.getGameMode() != GameMode.SPECTATOR) {
             for (ItemStack item : p.getInventory()) {

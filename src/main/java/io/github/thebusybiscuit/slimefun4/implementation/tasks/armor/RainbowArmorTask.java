@@ -9,6 +9,8 @@ import org.bukkit.inventory.meta.LeatherArmorMeta;
 
 import io.github.thebusybiscuit.slimefun4.api.items.HashedArmorpiece;
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerProfile;
+import io.github.thebusybiscuit.slimefun4.api.worlds.SlimefunEffect;
+import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.implementation.items.armor.RainbowArmorPiece;
 
 /**
@@ -28,6 +30,10 @@ public class RainbowArmorTask extends AbstractArmorTask {
     @Override
     @ParametersAreNonnullByDefault
     protected void onPlayerTick(Player p, PlayerProfile profile) {
+        if (!Slimefun.getWorldSettingsService().isEffectEnabled(p.getWorld(), SlimefunEffect.ARMOR_EFFECTS)) {
+            return;
+        }
+
         ItemStack[] armor = p.getInventory().getArmorContents();
 
         for (int i = 0; i < 4; i++) {

@@ -10,6 +10,8 @@ import org.bukkit.inventory.ItemStack;
 
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerProfile;
+import io.github.thebusybiscuit.slimefun4.api.worlds.SlimefunEffect;
+import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.implementation.SlimefunItems;
 import io.github.thebusybiscuit.slimefun4.implementation.items.electric.gadgets.SolarHelmet;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
@@ -27,6 +29,10 @@ public class SolarHelmetTask extends AbstractArmorTask {
     @Override
     @ParametersAreNonnullByDefault
     protected void onPlayerTick(Player p, PlayerProfile profile) {
+        if (!Slimefun.getWorldSettingsService().isEffectEnabled(p.getWorld(), SlimefunEffect.ARMOR_EFFECTS)) {
+            return;
+        }
+
         if (hasSunlight(p)) {
             checkForSolarHelmet(p);
         }

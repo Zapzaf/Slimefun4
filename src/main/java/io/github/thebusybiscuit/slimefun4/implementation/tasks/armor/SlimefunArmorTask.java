@@ -9,6 +9,7 @@ import org.bukkit.potion.PotionEffect;
 import io.github.thebusybiscuit.slimefun4.api.items.HashedArmorpiece;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerProfile;
+import io.github.thebusybiscuit.slimefun4.api.worlds.SlimefunEffect;
 import io.github.thebusybiscuit.slimefun4.core.attributes.Radioactive;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.implementation.items.armor.SlimefunArmorPiece;
@@ -25,6 +26,10 @@ public class SlimefunArmorTask extends AbstractArmorTask {
     @Override
     @ParametersAreNonnullByDefault
     protected void onPlayerTick(Player p, PlayerProfile profile) {
+        if (!Slimefun.getWorldSettingsService().isEffectEnabled(p.getWorld(), SlimefunEffect.ARMOR_EFFECTS)) {
+            return;
+        }
+
         ItemStack[] armor = p.getInventory().getArmorContents();
         updateAndHandleArmor(p, armor, profile.getArmor());
     }
