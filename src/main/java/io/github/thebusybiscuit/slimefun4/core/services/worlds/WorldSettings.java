@@ -24,14 +24,16 @@ import io.github.thebusybiscuit.slimefun4.api.worlds.SlimefunEffect;
  */
 public final class WorldSettings {
 
-    private static final WorldSettings ALL_ENABLED = new WorldSettings(true, Collections.emptySet(), Collections.emptySet(), EnumSet.noneOf(SlimefunEffect.class));
+    private static final WorldSettings ALL_ENABLED = new WorldSettings(true, Collections.emptySet(), Collections.emptySet(), Collections.emptySet(), EnumSet.noneOf(SlimefunEffect.class));
 
     private final boolean worldEnabled;
     private final Set<String> disabledItemIds;
     private final Set<String> disabledAddons;
     private final Set<SlimefunEffect> disabledEffects;
+    private final Set<String> unknownItemIds;
 
-    private WorldSettings(boolean worldEnabled, Set<String> disabledItemIds, Set<String> disabledAddons, Set<SlimefunEffect> disabledEffects) {
+    private WorldSettings(boolean worldEnabled, Set<String> disabledItemIds, Set<String> unknownItemIds, Set<String> disabledAddons, Set<SlimefunEffect> disabledEffects) {
+        this.unknownItemIds = Collections.unmodifiableSet(unknownItemIds);
         this.worldEnabled = worldEnabled;
         this.disabledItemIds = Collections.unmodifiableSet(disabledItemIds);
         this.disabledAddons = Collections.unmodifiableSet(disabledAddons);
@@ -60,6 +62,7 @@ public final class WorldSettings {
         Set<String> knownIds = new HashSet<>();
         Set<String> knownAddons = new HashSet<>();
         Set<String> itemIds = new LinkedHashSet<>();
+        Set<String> unknownIds = new LinkedHashSet<>();
         Set<String> addons = new LinkedHashSet<>();
         Set<SlimefunEffect> effects = EnumSet.noneOf(SlimefunEffect.class);
 
@@ -76,6 +79,7 @@ public final class WorldSettings {
             if (knownIds.contains(id)) {
                 itemIds.add(id);
             } else {
+                unknownIds.add(id);
                 warnUnknown(warned, "item ID", "disabled-items", id, raw, prefix, logger);
             }
         }
@@ -115,7 +119,7 @@ public final class WorldSettings {
             }
         }
 
-        return new WorldSettings(enabled, itemIds, addons, effects);
+        return new WorldSettings(enabled, itemIds, unknownIds, addons, effects);
     }
 
     private static boolean parseEnabled(Object raw, String prefix, Logger logger) {
@@ -161,14 +165,16 @@ public final class WorldSettings {
     @Nonnull
     public WorldSettings withItemDisabled(@Nonnull String itemId, boolean disabled) {
         Set<String> ids = new LinkedHashSet<>(disabledItemIds);
+        Set<String> unknown = new LinkedHashSet<>(unknownItemIds);
 
         if (disabled) {
             ids.add(itemId);
         } else {
             ids.remove(itemId);
+            unknown.remove(itemId);
         }
 
-        return new WorldSettings(worldEnabled, ids, new LinkedHashSet<>(disabledAddons), copyEffects());
+        return new WorldSettings(worldEnabled, ids, unknown, new LinkedHashSet<>(disabledAddons), copyEffects());
     }
 
     /**
@@ -176,7 +182,7 @@ public final class WorldSettings {
      */
     @Nonnull
     public WorldSettings withWorldEnabled(boolean enabled) {
-        return new WorldSettings(enabled, new LinkedHashSet<>(disabledItemIds), new LinkedHashSet<>(disabledAddons), copyEffects());
+        return new WorldSettings(enabled, new LinkedHashSet<>(disabledItemIds), new LinkedHashSet<>(unknownItemIds), new LinkedHashSet<>(disabledAddons), copyEffects());
     }
 
     private Set<SlimefunEffect> copyEffects() {
@@ -199,6 +205,11 @@ public final class WorldSettings {
 
     public boolean isEffectDisabled(@Nonnull SlimefunEffect effect) {
         return disabledEffects.contains(effect);
+    }
+
+    @Nonnull
+    public Set<String> getUnknownItemIds() {
+        return unknownItemIds;
     }
 
     @Nonnull

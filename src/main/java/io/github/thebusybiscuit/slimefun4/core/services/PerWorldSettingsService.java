@@ -201,7 +201,9 @@ public class PerWorldSettingsService {
         Set<String> ids = snapshot.getDisabledItemIds();
 
         config.setValue("enabled", snapshot.isWorldEnabled());
-        config.setValue("disabled-items", new ArrayList<>(new TreeSet<>(ids)));
+        Set<String> toWrite = new TreeSet<>(ids);
+        toWrite.addAll(snapshot.getUnknownItemIds());
+        config.setValue("disabled-items", new ArrayList<>(toWrite));
 
         // Legacy lines that are already present are kept and brought in line with the current state
         for (SlimefunItem item : Slimefun.getRegistry().getAllSlimefunItems()) {

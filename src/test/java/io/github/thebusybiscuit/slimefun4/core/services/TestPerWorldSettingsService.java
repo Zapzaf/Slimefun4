@@ -190,4 +190,23 @@ class TestPerWorldSettingsService {
         List<String> disabled = yaml.getStringList("disabled-items");
         Assertions.assertTrue(disabled.contains("PWS_TEST_ITEM"));
     }
+
+    @Test
+    void saveKeepsUnknownItemIds() throws Exception {
+        write(worldA, "disabled-items: [NOT_REGISTERED_ID]\n");
+        service.load(worldA);
+
+        service.setEnabled(worldA, item, false);
+        service.save(worldA);
+
+        List<String> disabled = YamlConfiguration.loadConfiguration(service.getFile(worldA)).getStringList("disabled-items");
+        Assertions.assertTrue(disabled.contains("NOT_REGISTERED_ID"));
+        Assertions.assertTrue(disabled.contains("PWS_TEST_ITEM"));
+
+        service.setEnabled(worldA, item, true);
+        service.save(worldA);
+        disabled = YamlConfiguration.loadConfiguration(service.getFile(worldA)).getStringList("disabled-items");
+        Assertions.assertTrue(disabled.contains("NOT_REGISTERED_ID"));
+        Assertions.assertFalse(disabled.contains("PWS_TEST_ITEM"));
+    }
 }
