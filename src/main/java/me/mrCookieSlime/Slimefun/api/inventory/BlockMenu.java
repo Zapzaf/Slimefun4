@@ -1,25 +1,18 @@
 package me.mrCookieSlime.Slimefun.api.inventory;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.util.logging.Level;
-
 import org.bukkit.Location;
 import org.bukkit.block.Block;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.inventory.ItemStack;
 
 import io.github.bakedlibs.dough.config.Config;
-import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageWriteQueue;
+import io.github.thebusybiscuit.slimefun4.storage.sql.InventorySerializer;
 
 // This class will be deprecated, relocated and rewritten in a future version.
 public class BlockMenu extends DirtyChestMenu {
 
     private Location location;
-
-    private static String serializeLocation(Location l) {
-        return l.getWorld().getName() + ';' + l.getBlockX() + ';' + l.getBlockY() + ';' + l.getBlockZ();
-    }
 
     public BlockMenu(BlockMenuPreset preset, Location l) {
         super(preset);
@@ -48,23 +41,60 @@ public class BlockMenu extends DirtyChestMenu {
         this.getContents();
     }
 
+    /**
+     * Creates a {@link BlockMenu} with the contents that were saved in the block storage database.
+     *
+     * @param preset
+     *            The {@link BlockMenuPreset}
+     * @param l
+     *            The {@link Location} of the block
+     * @param yaml
+     *            The saved contents, as produced by {@link InventorySerializer}
+     */
+    public BlockMenu(BlockMenuPreset preset, Location l, YamlConfiguration yaml) {
+        super(preset);
+        this.location = l;
+
+        for (int i = 0; i < 54; i++) {
+            if (yaml.contains(String.valueOf(i))) {
+                addItem(i, yaml.getItemStack(String.valueOf(i)));
+            }
+        }
+
+        preset.clone(this);
+
+        if (preset.getSize() > -1 && !preset.getPresetSlots().contains(preset.getSize() - 1) && yaml.contains(String.valueOf(preset.getSize() - 1))) {
+            addItem(preset.getSize() - 1, yaml.getItemStack(String.valueOf(preset.getSize() - 1)));
+        }
+
+        this.getContents();
+    }
+
+    /**
+     * Queues the contents of this {@link BlockMenu} to be written to the block storage database, if it
+     * has unsaved changes. The snapshot is taken on the main thread: if this is called from another
+     * thread, it is taken on the next tick.
+     *
+     * @param l
+     *            The {@link Location} to save the contents for
+     */
     public void save(Location l) {
         if (!isDirty()) {
             return;
         }
 
-        // To force CS-CoreLib to build the Inventory
-        this.getContents();
+        MenuPersistence.runOnMainThread(() -> saveNow(l));
+    }
 
-        File file = new File("data-storage/Slimefun/stored-inventories/" + serializeLocation(l) + ".sfi");
-        Config cfg = new Config(file);
-        cfg.setValue("preset", preset.getID());
+    private void saveNow(Location l) {
+        BlockStorageWriteQueue writeQueue = MenuPersistence.getWriteQueue();
 
-        for (int slot : preset.getInventorySlots()) {
-            cfg.setValue(String.valueOf(slot), getItemInSlot(slot));
+        if (!isDirty() || writeQueue == null) {
+            return;
         }
 
-        cfg.save();
+        String contents = InventorySerializer.serializeMenu(this);
+        writeQueue.queueInventoryUpsert(MenuPersistence.toBlockKey(l), preset.getID(), contents);
 
         changes = 0;
     }
@@ -73,6 +103,9 @@ public class BlockMenu extends DirtyChestMenu {
         this.delete(this.location);
         this.location = l;
         this.preset.newInstance(this, l);
+
+        // The contents were only saved for the old location
+        markDirty();
         this.save(l);
     }
 
@@ -94,7 +127,7 @@ public class BlockMenu extends DirtyChestMenu {
     /**
      * This method drops the contents of this {@link BlockMenu} on the ground at the given
      * {@link Location}.
-     * 
+     *
      * @param l
      *            Where to drop these items
      * @param slots
@@ -111,15 +144,18 @@ public class BlockMenu extends DirtyChestMenu {
         }
     }
 
+    /**
+     * Queues the removal of the saved contents for the given {@link Location} from the block storage
+     * database.
+     *
+     * @param l
+     *            The {@link Location}
+     */
     public void delete(Location l) {
-        File file = new File("data-storage/Slimefun/stored-inventories/" + serializeLocation(l) + ".sfi");
+        BlockStorageWriteQueue writeQueue = MenuPersistence.getWriteQueue();
 
-        if (file.exists()) {
-            try {
-                Files.delete(file.toPath());
-            } catch (IOException e) {
-                Slimefun.logger().log(Level.WARNING, e, () -> "Could not delete file \"" + file.getName() + '"');
-            }
+        if (writeQueue != null) {
+            writeQueue.queueInventoryDelete(MenuPersistence.toBlockKey(l));
         }
     }
 }

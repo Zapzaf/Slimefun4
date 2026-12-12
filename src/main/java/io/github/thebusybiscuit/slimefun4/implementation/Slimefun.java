@@ -1,6 +1,9 @@
 package io.github.thebusybiscuit.slimefun4.implementation;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -16,6 +19,10 @@ import javax.annotation.Nullable;
 
 import io.github.thebusybiscuit.slimefun4.storage.Storage;
 import io.github.thebusybiscuit.slimefun4.storage.backend.legacy.LegacyStorage;
+import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageWriteQueue;
+import io.github.thebusybiscuit.slimefun4.storage.sql.LegacyBlockStorageMigrator;
+import io.github.thebusybiscuit.slimefun4.storage.sql.SqlBlockStorageBackend;
+import io.github.thebusybiscuit.slimefun4.storage.sql.StorageConfig;
 
 import org.apache.commons.lang.Validate;
 import org.bukkit.Bukkit;
@@ -212,6 +219,11 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
     // Data storage
     private Storage playerStorage;
 
+    // Block, inventory and chunk storage (null until set up, and again after onDisable)
+    private SqlBlockStorageBackend blockStorageBackend;
+    private BlockStorageWriteQueue blockStorageWriteQueue;
+    private File unitTestStorageDirectory;
+
     // Listeners that need to be accessed elsewhere
     private final GrapplingHookListener grapplingHookListener = new GrapplingHookListener();
     private final BackpackListener backpackListener = new BackpackListener();
@@ -263,6 +275,97 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
         // TODO: What do we do if tests want to use another storage backend (e.g. testing new feature on legacy + sql)?
         // Do we have a way to override this?
         playerStorage = new LegacyStorage();
+
+        // Every plugin instance gets its own SQLite file, so tests never touch data-storage/Slimefun
+        try {
+            unitTestStorageDirectory = Files.createTempDirectory("slimefun-test-").toFile();
+            unitTestStorageDirectory.deleteOnExit();
+            StorageConfig storageConfig = StorageConfig.sqlite(new File(unitTestStorageDirectory, "blocks.db"));
+            blockStorageBackend = new SqlBlockStorageBackend(storageConfig);
+            blockStorageWriteQueue = new BlockStorageWriteQueue(blockStorageBackend, storageConfig.getStructuralFlushDelayMs(), storageConfig.getFlushIntervalSeconds() * 1000L, getLogger());
+            blockStorageWriteQueue.start();
+        } catch (IOException | SQLException e) {
+            throw new IllegalStateException("Could not set up the block storage for unit tests", e);
+        }
+    }
+
+    /**
+     * Connects to the block storage database, migrates legacy block files and starts the writer.
+     *
+     * @param logger
+     *            Our {@link Logger}
+     *
+     * @return Whether the block storage is ready. If not, the error was logged and Slimefun must not start.
+     */
+    private boolean setUpBlockStorage(@Nonnull Logger logger) {
+        SqlBlockStorageBackend backend = null;
+
+        try {
+            StorageConfig storageConfig = StorageConfig.fromConfig(config);
+            logger.log(Level.INFO, "Connecting to the {0} block storage...", storageConfig.getDialect());
+            backend = new SqlBlockStorageBackend(storageConfig);
+
+            new LegacyBlockStorageMigrator(backend, new File("data-storage/Slimefun"), logger).migrateIfNeeded();
+
+            BlockStorageWriteQueue writeQueue = new BlockStorageWriteQueue(backend, storageConfig.getStructuralFlushDelayMs(), storageConfig.getFlushIntervalSeconds() * 1000L, logger);
+            writeQueue.start();
+
+            blockStorageBackend = backend;
+            blockStorageWriteQueue = writeQueue;
+            return true;
+        } catch (SQLException | RuntimeException e) {
+            logger.log(Level.SEVERE, e, () -> "Could not set up the Slimefun block storage (" + e + "). Check the 'storage' section of your config.yml. Slimefun will be disabled so that no block data is lost.");
+
+            if (backend != null) {
+                backend.close();
+            }
+
+            return false;
+        }
+    }
+
+    /**
+     * Stops the block storage writer, writing everything that is still queued.
+     * Safe to call when the block storage was never set up.
+     */
+    private void stopBlockStorageWriter() {
+        if (blockStorageWriteQueue != null) {
+            try {
+                blockStorageWriteQueue.shutdown();
+            } catch (Exception x) {
+                getLogger().log(Level.SEVERE, x, () -> "An Error occurred while saving the remaining Slimefun block data");
+            }
+
+            blockStorageWriteQueue = null;
+        }
+    }
+
+    /**
+     * Stops the block storage writer (writing everything that is still queued) and closes the database.
+     * Safe to call when the block storage was never set up.
+     */
+    private void shutdownBlockStorage() {
+        stopBlockStorageWriter();
+
+        if (blockStorageBackend != null) {
+            blockStorageBackend.close();
+            blockStorageBackend = null;
+        }
+
+        BlockStorage.resetUniversalInventoriesLoaded();
+
+        if (unitTestStorageDirectory != null) {
+            File[] files = unitTestStorageDirectory.listFiles();
+
+            if (files != null) {
+                for (File file : files) {
+                    file.delete();
+                }
+            }
+
+            unitTestStorageDirectory.delete();
+            unitTestStorageDirectory = null;
+        }
     }
 
     /**
@@ -300,6 +403,13 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
 
         // Load various config settings into our cache
         registry.load(this, config);
+
+        // Block storage: Slimefun must never run without it, block data would be lost
+        logger.log(Level.INFO, "Setting up block storage...");
+        if (!setUpBlockStorage(logger)) {
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
 
         // Set up localization
         logger.log(Level.INFO, "Loading language files...");
@@ -425,6 +535,8 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
     public void onDisable() {
         // Slimefun never loaded successfully, so we don't even bother doing stuff here
         if (instance() == null || minecraftVersion == MinecraftVersion.UNIT_TEST) {
+            // Unit tests still need their temporary block storage closed and deleted
+            shutdownBlockStorage();
             return;
         }
 
@@ -463,6 +575,9 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
             menu.save();
         }
 
+        // Write everything that is still queued, then stop the writer
+        stopBlockStorageWriter();
+
         // Create a new backup zip
         if (config.getBoolean("options.backup-data")) {
             backupService.run();
@@ -470,6 +585,9 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
 
         // Close and unload any resources from our Metrics Service
         metricsService.cleanUp();
+
+        // Close the block storage database (the writer was already shut down above)
+        shutdownBlockStorage();
 
         // Terminate our Plugin instance
         setInstance(null);
@@ -1110,6 +1228,31 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
 
     public static @Nonnull Storage getPlayerStorage() {
         return instance().playerStorage;
+    }
+
+    /**
+     * This returns the SQL backend that stores Slimefun blocks, inventories and chunk data.
+     * <b>Internal, do not use this as an addon. Use {@link BlockStorage} instead.</b>
+     *
+     * @return The {@link SqlBlockStorageBackend}, or null if the block storage is not set up
+     *         (Slimefun failed to start or was disabled)
+     */
+    public static @Nullable SqlBlockStorageBackend getBlockStorageBackend() {
+        validateInstance();
+        return instance.blockStorageBackend;
+    }
+
+    /**
+     * This returns the queue that writes changes to blocks, inventories and chunk data to the
+     * {@link SqlBlockStorageBackend} in the background.
+     * <b>Internal, do not use this as an addon. Use {@link BlockStorage} instead.</b>
+     *
+     * @return The {@link BlockStorageWriteQueue}, or null if the block storage is not set up
+     *         (Slimefun failed to start or was disabled)
+     */
+    public static @Nullable BlockStorageWriteQueue getBlockStorageWriteQueue() {
+        validateInstance();
+        return instance.blockStorageWriteQueue;
     }
 
     /**

@@ -1,12 +1,11 @@
 package me.mrCookieSlime.Slimefun.api;
 
-import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -24,8 +23,6 @@ import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
-import org.bukkit.configuration.file.FileConfiguration;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.HumanEntity;
 import org.bukkit.inventory.ItemStack;
 
@@ -36,9 +33,16 @@ import com.google.gson.JsonParser;
 import com.google.gson.stream.JsonWriter;
 
 import io.github.bakedlibs.dough.blocks.BlockPosition;
-import io.github.bakedlibs.dough.common.CommonPatterns;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageRecords.BlockKey;
+import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageRecords.BlockRow;
+import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageRecords.ChunkKey;
+import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageRecords.ChunkRow;
+import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageRecords.InventoryRow;
+import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageWriteQueue;
+import io.github.thebusybiscuit.slimefun4.storage.sql.InventorySerializer;
+import io.github.thebusybiscuit.slimefun4.storage.sql.SqlBlockStorageBackend;
 import io.github.thebusybiscuit.slimefun4.utils.NumberUtils;
 
 import me.mrCookieSlime.CSCoreLibPlugin.Configuration.Config;
@@ -49,19 +53,26 @@ import me.mrCookieSlime.Slimefun.api.inventory.UniversalBlockMenu;
 // This class really needs a VERY big overhaul
 public class BlockStorage {
 
-    private static final String PATH_BLOCKS = "data-storage/Slimefun/stored-blocks/";
-    private static final String PATH_CHUNKS = "data-storage/Slimefun/stored-chunks/";
-    private static final String PATH_INVENTORIES = "data-storage/Slimefun/stored-inventories/";
-
     private static final EmptyBlockData emptyBlockData = new EmptyBlockData();
+
+    /*
+     * Changes to one location are queued while holding its lock, reading the current state of that
+     * location. Threads can then never queue an older state after a newer one (the async tickers write
+     * to blocks while the main thread places and breaks them).
+     */
+    private static final Object[] PERSIST_LOCKS = new Object[64];
+
+    static {
+        for (int i = 0; i < PERSIST_LOCKS.length; i++) {
+            PERSIST_LOCKS[i] = new Object();
+        }
+    }
 
     private final World world;
     private final Map<Location, Config> storage = new ConcurrentHashMap<>();
     private final Map<Location, BlockMenu> inventories = new ConcurrentHashMap<>();
-    private final Map<String, Config> blocksCache = new ConcurrentHashMap<>();
 
-    private static int chunkChanges = 0;
-    private static boolean universalInventoriesLoaded = false;
+    private static volatile boolean universalInventoriesLoaded = false;
 
     private int changes = 0;
     private AtomicBoolean isMarkedForRemoval = new AtomicBoolean(false);
@@ -82,30 +93,23 @@ public class BlockStorage {
         }
     }
 
-    private static String serializeLocation(Location l) {
-        return l.getWorld().getName() + ';' + l.getBlockX() + ';' + l.getBlockY() + ';' + l.getBlockZ();
-    }
-
     private static String serializeChunk(World world, int x, int z) {
         return world.getName() + ";Chunk;" + x + ';' + z;
     }
 
-    private static Location deserializeLocation(String l) {
-        try {
-            String[] components = CommonPatterns.SEMICOLON.split(l);
-            if (components.length != 4) {
-                return null;
-            }
+    @Nonnull
+    private static BlockKey toBlockKey(@Nonnull Location l) {
+        return new BlockKey(l.getWorld().getName(), l.getBlockX(), l.getBlockY(), l.getBlockZ());
+    }
 
-            World w = Bukkit.getWorld(components[0]);
+    @Nonnull
+    private static Object persistLock(@Nonnull Object key) {
+        return PERSIST_LOCKS[(key.hashCode() & 0x7fffffff) % PERSIST_LOCKS.length];
+    }
 
-            if (w != null) {
-                return new Location(w, Integer.parseInt(components[1]), Integer.parseInt(components[2]), Integer.parseInt(components[3]));
-            }
-        } catch (NumberFormatException x) {
-            Slimefun.logger().log(Level.WARNING, "Could not parse Number", x);
-        }
-        return null;
+    @Nullable
+    private static BlockStorageWriteQueue getWriteQueue() {
+        return Slimefun.instance() == null ? null : Slimefun.getBlockStorageWriteQueue();
     }
 
     public BlockStorage(World w) {
@@ -123,172 +127,168 @@ public class BlockStorage {
         Slimefun.logger().log(Level.INFO, "Loading Blocks for World \"{0}\"", w.getName());
         Slimefun.logger().log(Level.INFO, "This may take a long time...");
 
-        File dir = new File(PATH_BLOCKS + w.getName());
+        SqlBlockStorageBackend backend = Slimefun.getBlockStorageBackend();
 
-        if (dir.exists()) {
-            loadBlocks(dir);
+        if (backend == null) {
+            Slimefun.logger().log(Level.SEVERE, "The block storage is not available, no Slimefun blocks were loaded for World \"{0}\"", w.getName());
         } else {
-            dir.mkdirs();
+            loadBlocks(backend);
+            loadChunks(backend);
+            loadInventories(backend);
         }
 
-        loadChunks();
-
-        // TODO: properly support loading inventories within unit tests
-        if (!Slimefun.instance().isUnitTest()) {
-            loadInventories();
-        }
         Slimefun.getRegistry().getWorlds().put(world.getName(), this);
     }
 
-    private void loadBlocks(File directory) {
-        long total = directory.listFiles().length;
+    private void loadBlocks(SqlBlockStorageBackend backend) {
         long start = System.currentTimeMillis();
-        long done = 0;
-        long timestamp = System.currentTimeMillis();
         long totalBlocks = 0;
-        int delay = Slimefun.getCfg().getInt("URID.info-delay");
 
         try {
-            for (File file : directory.listFiles()) {
-                if (file.getName().equals("null.sfb")) {
-                    Slimefun.logger().log(Level.WARNING, "File with corrupted blocks detected!");
-                    Slimefun.logger().log(Level.WARNING, "Slimefun will simply skip this File, you should look inside though!");
-                    Slimefun.logger().log(Level.WARNING, file.getPath());
-                } else if (file.getName().endsWith(".sfb")) {
-                    if (timestamp + delay < System.currentTimeMillis()) {
-                        int progress = Math.round((((done * 100.0F) / total) * 100.0F) / 100.0F);
-                        Slimefun.logger().log(Level.INFO, "Loading Blocks... {0}% done (\"{1}\")", new Object[] { progress, world.getName() });
-                        timestamp = System.currentTimeMillis();
-                    }
-
-                    FileConfiguration cfg = YamlConfiguration.loadConfiguration(file);
-
-                    for (String key : cfg.getKeys(false)) {
-                        loadBlock(file, cfg, key);
-                        totalBlocks++;
-                    }
-
-                    done++;
+            for (BlockRow row : backend.loadBlocks(world.getName())) {
+                if (loadBlock(row)) {
+                    totalBlocks++;
                 }
             }
+        } catch (SQLException | RuntimeException x) {
+            Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading the Slimefun blocks of World \"" + world.getName() + "\" for Slimefun " + Slimefun.getVersion());
         } finally {
-            long time = (System.currentTimeMillis() - start);
-            Slimefun.logger().log(Level.INFO, "Loading Blocks... 100% (FINISHED - {0}ms)", time);
-            Slimefun.logger().log(Level.INFO, "Loaded a total of {0} Blocks for World \"{1}\"", new Object[] { totalBlocks, world.getName() });
-
             if (totalBlocks > 0) {
+                long time = (System.currentTimeMillis() - start);
+                Slimefun.logger().log(Level.INFO, "Loaded a total of {0} Blocks for World \"{1}\" in {2}ms", new Object[] { totalBlocks, world.getName(), time });
                 Slimefun.logger().log(Level.INFO, "Avg: {0}ms/Block", NumberUtils.roundDecimalNumber((double) time / (double) totalBlocks));
             }
         }
     }
 
-    private void loadBlock(File file, FileConfiguration cfg, String key) {
-        Location l = deserializeLocation(key);
+    private boolean loadBlock(BlockRow row) {
+        BlockKey key = row.key();
+        Location l = new Location(world, key.x(), key.y(), key.z());
 
-        if (l == null) {
-            // That location was malformed, we will skip this one
+        try {
+            Config blockInfo = parseBlockInfo(l, row.jsonData());
+
+            if (blockInfo == null || !blockInfo.contains("id")) {
+                return false;
+            }
+
+            if (storage.putIfAbsent(l, blockInfo) != null) {
+                // Locations are unique in the database, this should not happen
+                if (Slimefun.getRegistry().logDuplicateBlockEntries()) {
+                    Slimefun.logger().log(Level.INFO, "Ignoring duplicate block @ %d, %d, %d (%s -> %s)".formatted(l.getBlockX(), l.getBlockY(), l.getBlockZ(), blockInfo.getString("id"), storage.get(l).getString("id")));
+                }
+
+                return false;
+            }
+
+            if (Slimefun.getRegistry().getTickerBlocks().contains(row.blockId())) {
+                Slimefun.getTickerTask().enableTicker(l);
+            }
+
+            return true;
+        } catch (Exception x) {
+            Slimefun.logger().log(Level.WARNING, x, () -> "Failed to load the Slimefun block " + row.blockId() + " @ " + key + " for Slimefun " + Slimefun.getVersion());
+            return false;
+        }
+    }
+
+    private void loadChunks(SqlBlockStorageBackend backend) {
+        try {
+            for (ChunkRow row : backend.loadChunks(world.getName())) {
+                ChunkKey key = row.key();
+
+                try {
+                    BlockInfoConfig data = new BlockInfoConfig(parseJSON(row.jsonData()));
+                    Slimefun.getRegistry().getChunks().put(serializeChunk(world, key.chunkX(), key.chunkZ()), data);
+                } catch (Exception x) {
+                    Slimefun.logger().log(Level.WARNING, x, () -> "Failed to load the chunk data " + key + " for Slimefun " + Slimefun.getVersion());
+                }
+            }
+        } catch (SQLException | RuntimeException x) {
+            Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading the chunk data of World \"" + world.getName() + "\" for Slimefun " + Slimefun.getVersion());
+        }
+    }
+
+    private void loadInventories(SqlBlockStorageBackend backend) {
+        List<InventoryRow> rows;
+
+        try {
+            rows = backend.loadInventories(world.getName());
+        } catch (SQLException | RuntimeException x) {
+            Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading the Block Inventories of World \"" + world.getName() + "\" for Slimefun " + Slimefun.getVersion());
+            rows = List.of();
+        }
+
+        for (InventoryRow row : rows) {
+            BlockKey key = row.key();
+
+            try {
+                Location l = new Location(world, key.x(), key.y(), key.z());
+                BlockMenuPreset preset = BlockMenuPreset.getPreset(row.presetId());
+
+                if (preset == null) {
+                    // This storage is not registered yet, so look up the id directly
+                    Config blockInfo = storage.get(l);
+                    preset = BlockMenuPreset.getPreset(blockInfo == null ? null : blockInfo.getString("id"));
+                }
+
+                if (preset != null) {
+                    inventories.put(l, new BlockMenu(preset, l, InventorySerializer.deserializeToYaml(row.yamlContents())));
+                }
+            } catch (Exception x) {
+                Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading this Block Inventory: " + key);
+            }
+        }
+
+        loadUniversalInventories(backend);
+    }
+
+    private static synchronized void loadUniversalInventories(SqlBlockStorageBackend backend) {
+        if (universalInventoriesLoaded) {
             return;
         }
 
+        Map<String, String> rows;
+
         try {
-            String json = cfg.getString(key);
-            Config blockInfo = parseBlockInfo(l, json);
-
-            if (blockInfo != null && blockInfo.contains("id")) {
-                if (storage.putIfAbsent(l, blockInfo) != null) {
-                    /*
-                     * It should not be possible to have two blocks on the same location.
-                     * Ignore the new entry if a block is already present and print an
-                     * error to the console (if enabled).
-                     */
-                    if (Slimefun.getRegistry().logDuplicateBlockEntries()) {
-                        Slimefun.logger().log(Level.INFO, "Ignoring duplicate block @ %d, %d, %d (%s -> %s)".formatted(l.getBlockX(), l.getBlockY(), l.getBlockZ(), blockInfo.getString("id"), storage.get(l).getString("id")));
-                    }
-
-                    return;
-                }
-
-                String fileName = file.getName().replace(".sfb", "");
-
-                if (Slimefun.getRegistry().getTickerBlocks().contains(fileName)) {
-                    Slimefun.getTickerTask().enableTicker(l);
-                }
-            }
-        } catch (Exception x) {
-            Slimefun.logger().log(Level.WARNING, x, () -> "Failed to load " + file.getName() + '(' + key + ") for Slimefun " + Slimefun.getVersion());
-        }
-    }
-
-    private void loadChunks() {
-        File chunks = new File(PATH_CHUNKS + "chunks.sfc");
-
-        if (chunks.exists()) {
-            FileConfiguration cfg = YamlConfiguration.loadConfiguration(chunks);
-
-            for (String key : cfg.getKeys(false)) {
-                try {
-                    if (world.getName().equals(CommonPatterns.SEMICOLON.split(key)[0])) {
-                        BlockInfoConfig data = new BlockInfoConfig(parseJSON(cfg.getString(key)));
-                        Slimefun.getRegistry().getChunks().put(key, data);
-                    }
-                } catch (Exception x) {
-                    Slimefun.logger().log(Level.WARNING, x, () -> "Failed to load " + chunks.getName() + " in World " + world.getName() + '(' + key + ") for Slimefun " + Slimefun.getVersion());
-                }
-            }
-        }
-    }
-
-    private void loadInventories() {
-        for (File file : new File("data-storage/Slimefun/stored-inventories").listFiles()) {
-            if (file.getName().startsWith(world.getName()) && file.getName().endsWith(".sfi")) {
-                try {
-                    Location l = deserializeLocation(file.getName().replace(".sfi", ""));
-
-                    // We only want to only load this world's menus
-                    if (world != l.getWorld()) {
-                        continue;
-                    }
-
-                    io.github.bakedlibs.dough.config.Config cfg = new io.github.bakedlibs.dough.config.Config(file);
-                    BlockMenuPreset preset = BlockMenuPreset.getPreset(cfg.getString("preset"));
-
-                    if (preset == null) {
-                        preset = BlockMenuPreset.getPreset(checkID(l));
-                    }
-
-                    if (preset != null) {
-                        inventories.put(l, new BlockMenu(preset, l, cfg));
-                    }
-                } catch (Exception x) {
-                    Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading this Block Inventory: " + file.getName());
-                }
-            }
-        }
-
-        if (universalInventoriesLoaded) {
+            rows = backend.loadUniversalInventories();
+        } catch (SQLException | RuntimeException x) {
+            // Not marked as loaded: the next world that loads tries again
+            Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading the universal Inventories for Slimefun " + Slimefun.getVersion());
             return;
         }
 
         universalInventoriesLoaded = true;
 
-        for (File file : new File("data-storage/Slimefun/universal-inventories").listFiles()) {
-            if (file.getName().endsWith(".sfi")) {
-                try {
-                    io.github.bakedlibs.dough.config.Config cfg = new io.github.bakedlibs.dough.config.Config(file);
-                    BlockMenuPreset preset = BlockMenuPreset.getPreset(cfg.getString("preset"));
+        for (Map.Entry<String, String> row : rows.entrySet()) {
+            try {
+                BlockMenuPreset preset = BlockMenuPreset.getPreset(row.getKey());
 
-                    if (preset != null) {
-                        Slimefun.getRegistry().getUniversalInventories().put(preset.getID(), new UniversalBlockMenu(preset, cfg));
-                    }
-                } catch (Exception x) {
-                    Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading this universal Inventory: " + file.getName());
+                if (preset != null) {
+                    Slimefun.getRegistry().getUniversalInventories().put(preset.getID(), new UniversalBlockMenu(preset, InventorySerializer.deserializeToYaml(row.getValue())));
                 }
+            } catch (Exception x) {
+                Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading this universal Inventory: " + row.getKey());
             }
         }
     }
 
+    /**
+     * <strong>Do not call this method!</strong>
+     * This method is used for internal purposes only: it makes the next {@link BlockStorage} load the
+     * universal inventories again, e.g. after the block storage was closed in {@link Slimefun#onDisable()}.
+     */
+    public static void resetUniversalInventoriesLoaded() {
+        universalInventoriesLoaded = false;
+    }
+
+    /**
+     * Counts the changes that are not written yet: the changes queued for the database (of all
+     * worlds) plus the unsaved changes of the inventories of this world and the universal inventories.
+     */
     public void computeChanges() {
-        changes = blocksCache.size();
+        BlockStorageWriteQueue writeQueue = getWriteQueue();
+        changes = writeQueue == null ? 0 : writeQueue.getPendingCount();
 
         Map<Location, BlockMenu> inventories2 = new HashMap<>(inventories);
         for (Map.Entry<Location, BlockMenu> entry : inventories2.entrySet()) {
@@ -305,6 +305,10 @@ public class BlockStorage {
         return changes;
     }
 
+    /**
+     * Queues the contents of every dirty inventory and writes all queued changes to the database.
+     * Block data itself is queued as soon as it changes.
+     */
     public void save() {
         computeChanges();
 
@@ -313,33 +317,6 @@ public class BlockStorage {
         }
 
         Slimefun.logger().log(Level.INFO, "Saving block data for world \"{0}\" ({1} change(s) queued)", new Object[] { world.getName(), changes });
-        Map<String, Config> cache = new HashMap<>(blocksCache);
-
-        for (Map.Entry<String, Config> entry : cache.entrySet()) {
-            blocksCache.remove(entry.getKey());
-            Config cfg = entry.getValue();
-
-            if (cfg.getKeys().isEmpty()) {
-                File file = cfg.getFile();
-
-                if (file.exists()) {
-                    try {
-                        Files.delete(file.toPath());
-                    } catch (IOException e) {
-                        Slimefun.logger().log(Level.WARNING, e, () -> "Could not delete file \"" + file.getName() + '"');
-                    }
-                }
-            } else {
-                File tmpFile = new File(cfg.getFile().getParentFile(), cfg.getFile().getName() + ".tmp");
-                cfg.save(tmpFile);
-
-                try {
-                    Files.move(tmpFile.toPath(), cfg.getFile().toPath(), StandardCopyOption.ATOMIC_MOVE);
-                } catch (IOException x) {
-                    Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while copying a temporary File for Slimefun " + Slimefun.getVersion());
-                }
-            }
-        }
 
         Map<Location, BlockMenu> unsavedInventories = new HashMap<>(inventories);
         for (Map.Entry<Location, BlockMenu> entry : unsavedInventories.entrySet()) {
@@ -349,6 +326,12 @@ public class BlockStorage {
         Map<String, UniversalBlockMenu> unsavedUniversalInventories = new HashMap<>(Slimefun.getRegistry().getUniversalInventories());
         for (Map.Entry<String, UniversalBlockMenu> entry : unsavedUniversalInventories.entrySet()) {
             entry.getValue().save();
+        }
+
+        BlockStorageWriteQueue writeQueue = getWriteQueue();
+
+        if (writeQueue != null) {
+            writeQueue.flushNow();
         }
 
         changes = 0;
@@ -364,21 +347,14 @@ public class BlockStorage {
         return isMarkedForRemoval.get();
     }
 
+    /**
+     * Writes all queued changes (chunk data is queued as soon as it changes) to the database.
+     */
     public static void saveChunks() {
-        if (chunkChanges > 0) {
-            File chunks = new File(PATH_CHUNKS + "chunks.sfc");
-            Config cfg = new Config(PATH_CHUNKS + "chunks.temp");
+        BlockStorageWriteQueue writeQueue = getWriteQueue();
 
-            for (Map.Entry<String, BlockInfoConfig> entry : Slimefun.getRegistry().getChunks().entrySet()) {
-                // Saving empty chunk data is pointless
-                if (!entry.getValue().getKeys().isEmpty()) {
-                    cfg.setValue(entry.getKey(), entry.getValue().toJSON());
-                }
-            }
-
-            cfg.save(chunks);
-
-            chunkChanges = 0;
+        if (writeQueue != null) {
+            writeQueue.flushNow();
         }
     }
 
@@ -499,7 +475,12 @@ public class BlockStorage {
             writer.beginObject();
 
             for (String key : cfg.getKeys()) {
-                writer.name(key).value(cfg.getString(key));
+                String value = cfg.getString(key);
+
+                // The key may have been removed by another thread in the meantime
+                if (value != null) {
+                    writer.name(key).value(value);
+                }
             }
 
             writer.endObject();
@@ -543,7 +524,7 @@ public class BlockStorage {
 
         if (storage == null) {
             // Logs the "non-registered World" warning
-            setBlockInfo(l, new BlockInfoConfig(), updateTicker);
+            setBlockInfo(l, new BlockInfoConfig(), updateTicker, true);
             return;
         }
 
@@ -553,9 +534,16 @@ public class BlockStorage {
          * an async write that read "no data" could overwrite a block that was just placed, and the
          * block would lose its id and turn into a vanilla block.
          */
-        Config cfg = storage.storage.computeIfAbsent(l, k -> new BlockInfoConfig());
+        boolean[] created = { false };
+        Config cfg = storage.storage.computeIfAbsent(l, k -> {
+            created[0] = true;
+            return new BlockInfoConfig();
+        });
         cfg.setValue(key, value);
-        setBlockInfo(l, cfg, updateTicker);
+
+        // Only changes to other keys of an existing block (e.g. "energy-charge") can wait for the periodic flush
+        boolean structural = created[0] || "id".equals(key);
+        setBlockInfo(l, cfg, updateTicker, structural);
     }
 
     public static boolean hasBlockInfo(Block block) {
@@ -573,7 +561,7 @@ public class BlockStorage {
         }
     }
 
-    private static void setBlockInfo(Location l, Config cfg, boolean updateTicker) {
+    private static void setBlockInfo(Location l, Config cfg, boolean updateTicker, boolean structural) {
         BlockStorage storage = getStorage(l.getWorld());
 
         if (storage == null) {
@@ -589,18 +577,66 @@ public class BlockStorage {
             if (BlockMenuPreset.isUniversalInventory(id)) {
                 Slimefun.getRegistry().getUniversalInventories().computeIfAbsent(id, key -> new UniversalBlockMenu(preset));
             } else if (!storage.hasInventory(l)) {
-                File file = new File(PATH_INVENTORIES + serializeLocation(l) + ".sfi");
-
-                if (file.exists()) {
-                    BlockMenu inventory = new BlockMenu(preset, l, new io.github.bakedlibs.dough.config.Config(file));
-                    storage.inventories.put(l, inventory);
-                } else {
-                    storage.loadInventory(l, preset);
-                }
+                // All saved inventories of this world were loaded with it, so this block has none yet
+                storage.loadInventory(l, preset);
             }
         }
 
-        refreshCache(storage, l, id, serializeBlockInfo(cfg), updateTicker);
+        persistBlock(storage, l, structural);
+
+        if (updateTicker && id != null) {
+            SlimefunItem item = SlimefunItem.getById(id);
+
+            if (item != null
+                && l.getWorld() != null
+                && item.isTicking()
+                && !item.isDisabledIn(l.getWorld())
+            ) {
+                Slimefun.getTickerTask().enableTicker(l);
+            }
+        }
+    }
+
+    /**
+     * Queues the current state of the given {@link Location} for the database: an upsert if it holds a
+     * Slimefun block, otherwise a delete. The JSON is a snapshot taken now, so this is safe on any thread.
+     *
+     * @param storage
+     *            The {@link BlockStorage} of the {@link Location}'s {@link World}
+     * @param l
+     *            The {@link Location}
+     * @param structural
+     *            Whether the change must be written soon (placed, moved, removed or id changed) rather
+     *            than with the periodic flush
+     */
+    private static void persistBlock(BlockStorage storage, Location l, boolean structural) {
+        BlockStorageWriteQueue writeQueue = getWriteQueue();
+
+        if (writeQueue == null) {
+            return;
+        }
+
+        BlockKey key = toBlockKey(l);
+
+        synchronized (persistLock(key)) {
+            Config cfg = storage.storage.get(l);
+            String id = cfg == null ? null : cfg.getString("id");
+
+            if (id != null) {
+                String json = serializeBlockInfo(cfg);
+
+                if (json != null) {
+                    writeQueue.queueBlockUpsert(key, id, json, structural);
+                }
+            } else if (structural) {
+                /*
+                 * No Slimefun block (anymore). Volatile writes to such a location (e.g. a charge for a
+                 * block that was just broken) change nothing: the change that removed the block queued
+                 * the delete.
+                 */
+                writeQueue.queueBlockDelete(key);
+            }
+        }
     }
 
     public static void setBlockInfo(Block b, String json, boolean updateTicker) {
@@ -614,7 +650,7 @@ public class BlockStorage {
             return;
         }
 
-        setBlockInfo(l, blockInfo, updateTicker);
+        setBlockInfo(l, blockInfo, updateTicker, true);
     }
 
     public static void clearBlockInfo(Block block) {
@@ -669,13 +705,19 @@ public class BlockStorage {
         }
 
         if (hasBlockInfo(l)) {
-            refreshCache(storage, l, getLocationInfo(l).getString("id"), null, destroy);
             storage.storage.remove(l);
+            persistBlock(storage, l, true);
         }
 
         if (destroy) {
             if (storage.hasInventory(l)) {
                 storage.clearInventory(l);
+            }
+
+            BlockStorageWriteQueue writeQueue = getWriteQueue();
+
+            if (writeQueue != null) {
+                writeQueue.queueInventoryDelete(toBlockKey(l));
             }
 
             UniversalBlockMenu universalInventory = getUniversalInventory(l);
@@ -711,7 +753,7 @@ public class BlockStorage {
 
         BlockStorage storage = getStorage(from.getWorld());
         Config previousData = getLocationInfo(from);
-        setBlockInfo(to, previousData, true);
+        setBlockInfo(to, previousData, true, true);
 
         if (storage.inventories.containsKey(from)) {
             BlockMenu menu = storage.inventories.get(from);
@@ -720,36 +762,10 @@ public class BlockStorage {
             menu.move(to);
         }
 
-        refreshCache(storage, from, previousData.getString("id"), null, true);
         storage.storage.remove(from);
+        persistBlock(storage, from, true);
 
         Slimefun.getTickerTask().disableTicker(from);
-    }
-
-    private static void refreshCache(BlockStorage storage, Location l, String key, String value, boolean updateTicker) {
-        if (key == null) {
-            /**
-             * This Block is no longer valid...
-             * Fixes #1577
-             */
-            return;
-        }
-
-        Config cfg = storage.blocksCache.computeIfAbsent(key, k -> new Config(PATH_BLOCKS + l.getWorld().getName() + '/' + key + ".sfb"));
-        cfg.setValue(serializeLocation(l), value);
-
-        if (updateTicker) {
-            SlimefunItem item = SlimefunItem.getById(key);
-
-            if (item != null
-                && value != null
-                && l.getWorld() != null
-                && item.isTicking()
-                && !item.isDisabledIn(l.getWorld())
-            ) {
-                Slimefun.getTickerTask().enableTicker(l);
-            }
-        }
     }
 
     @Nullable
@@ -915,16 +931,31 @@ public class BlockStorage {
 
     public static void setChunkInfo(World world, int x, int z, String key, String value) {
         String serializedChunk = serializeChunk(world, x, z);
-        BlockInfoConfig cfg = Slimefun.getRegistry().getChunks().get(serializedChunk);
-
-        if (cfg == null) {
-            cfg = new BlockInfoConfig();
-            Slimefun.getRegistry().getChunks().put(serializedChunk, cfg);
-        }
-
+        BlockInfoConfig cfg = Slimefun.getRegistry().getChunks().computeIfAbsent(serializedChunk, k -> new BlockInfoConfig());
         cfg.setValue(key, value);
 
-        chunkChanges++;
+        persistChunk(world, x, z);
+    }
+
+    private static void persistChunk(World world, int x, int z) {
+        BlockStorageWriteQueue writeQueue = getWriteQueue();
+
+        if (writeQueue == null) {
+            return;
+        }
+
+        ChunkKey key = new ChunkKey(world.getName(), x, z);
+
+        synchronized (persistLock(key)) {
+            BlockInfoConfig cfg = Slimefun.getRegistry().getChunks().get(serializeChunk(world, x, z));
+
+            // Saving empty chunk data is pointless
+            if (cfg == null || cfg.getKeys().isEmpty()) {
+                writeQueue.queueChunkDelete(key);
+            } else {
+                writeQueue.queueChunkUpsert(key, cfg.toJSON());
+            }
+        }
     }
 
     public static boolean hasChunkInfo(World world, int x, int z) {

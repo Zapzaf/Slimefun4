@@ -1,9 +1,14 @@
 package io.github.thebusybiscuit.slimefun4.test.mocks;
 
+import java.lang.reflect.Field;
+import java.util.Collection;
+import java.util.EnumSet;
 import java.util.Map;
+import java.util.Set;
 
 import org.bukkit.configuration.serialization.ConfigurationSerialization;
 import org.bukkit.configuration.serialization.SerializableAs;
+import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 
 import be.seeseemelk.mockbukkit.inventory.meta.ItemMetaMock;
@@ -46,7 +51,30 @@ public final class MockItemMetaDeserialization {
         public static Shim deserialize(Map<String, Object> args) {
             Shim shim = new Shim();
             shim.deserializeInternal(args);
+            shim.restoreItemFlagSet(args.get("ItemFlags"));
             return shim;
+        }
+
+        /*
+         * deserializeInternal stores the deserialized collection as is, but clone() (used when the item is
+         * put into a mock inventory) needs an EnumSet: EnumSet.copyOf fails on any other empty collection.
+         */
+        private void restoreItemFlagSet(Object flags) {
+            Set<ItemFlag> set = EnumSet.noneOf(ItemFlag.class);
+
+            if (flags instanceof Collection<?> collection) {
+                for (Object flag : collection) {
+                    set.add(flag instanceof ItemFlag itemFlag ? itemFlag : ItemFlag.valueOf(String.valueOf(flag)));
+                }
+            }
+
+            try {
+                Field field = ItemMetaMock.class.getDeclaredField("hideFlags");
+                field.setAccessible(true);
+                field.set(this, set);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Could not restore the item flags of a deserialized ItemMetaMock", e);
+            }
         }
     }
 }

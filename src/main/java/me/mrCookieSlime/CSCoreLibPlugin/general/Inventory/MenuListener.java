@@ -14,6 +14,8 @@ import org.bukkit.plugin.Plugin;
 
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ChestMenu.AdvancedMenuClickHandler;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ChestMenu.MenuClickHandler;
+import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
+import me.mrCookieSlime.Slimefun.api.inventory.UniversalBlockMenu;
 
 /**
  * An old {@link Listener} for CS-CoreLib
@@ -34,6 +36,13 @@ public class MenuListener implements Listener {
 
         if (menu != null) {
             menu.getMenuCloseHandler().onClose((Player) e.getPlayer());
+
+            // Queue the edited contents for the block storage database (this runs on the main thread)
+            if (menu instanceof BlockMenu blockMenu && blockMenu.isDirty()) {
+                blockMenu.save(blockMenu.getLocation());
+            } else if (menu instanceof UniversalBlockMenu universalMenu && universalMenu.isDirty()) {
+                universalMenu.save();
+            }
         }
     }
 
