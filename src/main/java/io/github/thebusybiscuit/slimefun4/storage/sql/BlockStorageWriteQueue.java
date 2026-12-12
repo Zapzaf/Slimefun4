@@ -52,6 +52,7 @@ public class BlockStorageWriteQueue {
 
     static final String THREAD_NAME = "Slimefun-Storage-Writer";
     private static final long SHUTDOWN_TIMEOUT_SECONDS = 30;
+    private static final long FINAL_FLUSH_LOCK_TIMEOUT_MS = 10_000;
 
     private final SqlBlockStorageBackend backend;
     private final long structuralFlushDelayMs;
@@ -71,6 +72,7 @@ public class BlockStorageWriteQueue {
     private final Object lifecycleLock = new Object();
     private volatile ScheduledThreadPoolExecutor executor;
     private volatile boolean shutdown;
+    private volatile long finalFlushLockTimeoutMs = FINAL_FLUSH_LOCK_TIMEOUT_MS;
 
     /** Only accessed while holding {@code flushLock}. */
     private int consecutiveFailures;
@@ -254,61 +256,66 @@ public class BlockStorageWriteQueue {
         flushLock.lock();
 
         try {
-            List<Map.Entry<BlockKey, PendingOp<BlockRow>>> blockOps = snapshot(blocks);
-            List<Map.Entry<BlockKey, PendingOp<InventoryRow>>> inventoryOps = snapshot(inventories);
-            List<Map.Entry<String, PendingOp<String>>> universalOps = snapshot(universalInventories);
-            List<Map.Entry<ChunkKey, PendingOp<ChunkRow>>> chunkOps = snapshot(chunks);
-
-            int total = blockOps.size() + inventoryOps.size() + universalOps.size() + chunkOps.size();
-
-            if (total == 0) {
-                return;
-            }
-
-            List<BlockRow> blockUpserts = new ArrayList<>();
-            List<BlockKey> blockDeletes = new ArrayList<>();
-            split(blockOps, blockUpserts, blockDeletes);
-
-            List<InventoryRow> invUpserts = new ArrayList<>();
-            List<BlockKey> invDeletes = new ArrayList<>();
-            split(inventoryOps, invUpserts, invDeletes);
-
-            Map<String, String> universalUpserts = new HashMap<>();
-
-            for (Map.Entry<String, PendingOp<String>> entry : universalOps) {
-                universalUpserts.put(entry.getKey(), entry.getValue().value);
-            }
-
-            List<ChunkRow> chunkUpserts = new ArrayList<>();
-            List<ChunkKey> chunkDeletes = new ArrayList<>();
-            split(chunkOps, chunkUpserts, chunkDeletes);
-
-            try {
-                backend.applyBatch(blockUpserts, blockDeletes, invUpserts, invDeletes, universalUpserts, chunkUpserts, chunkDeletes);
-            } catch (SQLException | RuntimeException e) {
-                consecutiveFailures++;
-
-                if (consecutiveFailures == 1) {
-                    logger.log(Level.WARNING, e, () -> "Could not save " + total + " Slimefun block storage changes, they stay queued and will be retried");
-                } else {
-                    logger.log(Level.WARNING, () -> "Could not save Slimefun block storage changes (attempt " + consecutiveFailures + ", " + getPendingCount() + " queued): " + e);
-                }
-
-                return;
-            }
-
-            if (consecutiveFailures > 0) {
-                logger.log(Level.INFO, () -> "Slimefun block storage changes saved again after " + consecutiveFailures + " failed attempt(s)");
-                consecutiveFailures = 0;
-            }
-
-            removeCommitted(blocks, blockOps);
-            removeCommitted(inventories, inventoryOps);
-            removeCommitted(universalInventories, universalOps);
-            removeCommitted(chunks, chunkOps);
+            flushLocked();
         } finally {
             flushLock.unlock();
         }
+    }
+
+    /** The body of a flush. The caller must hold {@code flushLock}. */
+    private void flushLocked() {
+        List<Map.Entry<BlockKey, PendingOp<BlockRow>>> blockOps = snapshot(blocks);
+        List<Map.Entry<BlockKey, PendingOp<InventoryRow>>> inventoryOps = snapshot(inventories);
+        List<Map.Entry<String, PendingOp<String>>> universalOps = snapshot(universalInventories);
+        List<Map.Entry<ChunkKey, PendingOp<ChunkRow>>> chunkOps = snapshot(chunks);
+
+        int total = blockOps.size() + inventoryOps.size() + universalOps.size() + chunkOps.size();
+
+        if (total == 0) {
+            return;
+        }
+
+        List<BlockRow> blockUpserts = new ArrayList<>();
+        List<BlockKey> blockDeletes = new ArrayList<>();
+        split(blockOps, blockUpserts, blockDeletes);
+
+        List<InventoryRow> invUpserts = new ArrayList<>();
+        List<BlockKey> invDeletes = new ArrayList<>();
+        split(inventoryOps, invUpserts, invDeletes);
+
+        Map<String, String> universalUpserts = new HashMap<>();
+
+        for (Map.Entry<String, PendingOp<String>> entry : universalOps) {
+            universalUpserts.put(entry.getKey(), entry.getValue().value);
+        }
+
+        List<ChunkRow> chunkUpserts = new ArrayList<>();
+        List<ChunkKey> chunkDeletes = new ArrayList<>();
+        split(chunkOps, chunkUpserts, chunkDeletes);
+
+        try {
+            backend.applyBatch(blockUpserts, blockDeletes, invUpserts, invDeletes, universalUpserts, chunkUpserts, chunkDeletes);
+        } catch (SQLException | RuntimeException e) {
+            consecutiveFailures++;
+
+            if (consecutiveFailures == 1) {
+                logger.log(Level.WARNING, e, () -> "Could not save " + total + " Slimefun block storage changes, they stay queued and will be retried");
+            } else {
+                logger.log(Level.WARNING, () -> "Could not save Slimefun block storage changes (attempt " + consecutiveFailures + ", " + getPendingCount() + " queued): " + e);
+            }
+
+            return;
+        }
+
+        if (consecutiveFailures > 0) {
+            logger.log(Level.INFO, () -> "Slimefun block storage changes saved again after " + consecutiveFailures + " failed attempt(s)");
+            consecutiveFailures = 0;
+        }
+
+        removeCommitted(blocks, blockOps);
+        removeCommitted(inventories, inventoryOps);
+        removeCommitted(universalInventories, universalOps);
+        removeCommitted(chunks, chunkOps);
     }
 
     private static <K, V> List<Map.Entry<K, PendingOp<V>>> snapshot(Map<K, PendingOp<V>> map) {
@@ -344,6 +351,10 @@ public class BlockStorageWriteQueue {
      * Stops scheduling flushes, waits up to 30 seconds for a running flush to finish and then flushes
      * all pending operations synchronously on the calling thread. Operations queued afterwards are
      * still recorded, but only written by an explicit {@link #flushNow()}.
+     * <p>
+     * The final flush never waits forever: if another flush is stuck (e.g. in a JDBC call that does
+     * not return), it gives up after a timeout and logs how many changes could not be saved. It also
+     * runs if the calling thread was interrupted; the interrupt is restored afterwards.
      */
     public void shutdown() {
         ScheduledThreadPoolExecutor ex;
@@ -368,13 +379,69 @@ public class BlockStorageWriteQueue {
         }
 
         structuralFlushScheduled.set(false);
-        flushNow();
+
+        // An interrupt would make waiting for the lock (and the JDBC driver) fail right away
+        boolean interrupted = Thread.interrupted();
+
+        try {
+            if (!finalFlush()) {
+                return;
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
 
         int remaining = getPendingCount();
 
         if (remaining > 0) {
             logger.log(Level.SEVERE, "{0} Slimefun block storage changes could not be saved during shutdown", remaining);
         }
+    }
+
+    /**
+     * Runs the final flush of {@link #shutdown()}, waiting at most {@code finalFlushLockTimeoutMs}
+     * for the lock.
+     *
+     * @return Whether the flush ran. If not, a SEVERE message naming the pending changes was logged.
+     */
+    private boolean finalFlush() {
+        boolean locked;
+
+        try {
+            locked = flushLock.tryLock(finalFlushLockTimeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            locked = false;
+        }
+
+        if (!locked) {
+            logger.log(Level.SEVERE, "{0} Slimefun block storage changes could not be saved during shutdown: another flush did not finish its database call within {1} ms",
+                new Object[] { getPendingCount(), finalFlushLockTimeoutMs });
+            return false;
+        }
+
+        try {
+            flushLocked();
+            return true;
+        } finally {
+            flushLock.unlock();
+        }
+    }
+
+    /**
+     * Sets how long the final flush of {@link #shutdown()} waits for a flush that is still running.
+     *
+     * @param timeoutMs
+     *            The timeout in milliseconds, {@code >= 0}
+     */
+    void setFinalFlushLockTimeoutMs(long timeoutMs) {
+        if (timeoutMs < 0) {
+            throw new IllegalArgumentException("timeoutMs must not be negative: " + timeoutMs);
+        }
+
+        this.finalFlushLockTimeoutMs = timeoutMs;
     }
 
     /**

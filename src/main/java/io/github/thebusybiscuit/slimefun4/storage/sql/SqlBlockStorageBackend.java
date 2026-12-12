@@ -314,17 +314,41 @@ public class SqlBlockStorageBackend implements AutoCloseable {
 
     /**
      * Writes a consistent copy of the SQLite database to the given file using {@code VACUUM INTO}.
-     * An existing file at the destination is deleted first.
+     * An existing file at the destination is deleted first, missing parent directories are created.
      *
      * @throws SQLException
-     *             If this is not a SQLite backend or the backup fails
+     *             If this is not a SQLite backend, the destination is the live database (or one of its
+     *             {@code -wal} / {@code -shm} files) or the backup fails
      */
     public void createSqliteBackup(@Nonnull File destinationFile) throws SQLException {
         if (dialect != SqlDialect.SQLITE) {
             throw new SQLException("Backups via VACUUM INTO are only supported for SQLite");
         }
 
-        File destination = destinationFile.getAbsoluteFile();
+        File destination;
+
+        try {
+            destination = destinationFile.getCanonicalFile();
+
+            // The old file at the destination is deleted below: never let that be the database itself
+            if (sqliteFile != null) {
+                String live = sqliteFile.getCanonicalPath();
+
+                for (String path : new String[] { live, live + "-wal", live + "-shm", live + "-journal" }) {
+                    if (destination.getPath().equalsIgnoreCase(path)) {
+                        throw new SQLException("The backup destination is the live database (or one of its files): " + destination);
+                    }
+                }
+            }
+
+            File parent = destination.getParentFile();
+
+            if (parent != null) {
+                Files.createDirectories(parent.toPath());
+            }
+        } catch (IOException e) {
+            throw new SQLException("Could not prepare the backup destination: " + destinationFile, e);
+        }
 
         try {
             Files.deleteIfExists(destination.toPath());

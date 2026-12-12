@@ -4,6 +4,8 @@ This file lists everything this fork changes compared to the upstream
 [Slimefun4](https://github.com/Slimefun/Slimefun4) `experimental` branch (base commit `5374034c8`).
 The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork leaves untouched.
 
+- [v4.9-fork.11 (12 Dec 2026)](#v49-fork11-12-dec-2026)
+  - [Operational notes for server admins](#operational-notes-for-server-admins)
 - [v4.9-fork.10 (6 Dec 2026)](#v49-fork10-6-dec-2026)
 - [v4.9-fork.9 (19 Nov 2026)](#v49-fork9-19-nov-2026)
 - [v4.9-fork.8 (19 Nov 2026)](#v49-fork8-19-nov-2026)
@@ -19,6 +21,79 @@ The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork le
   - [Build and test changes](#build-and-test-changes)
   - [Known issues](#known-issues)
   - [Which jar to use](#which-jar-to-use)
+
+## v4.9-fork.11 (12 Dec 2026)
+
+#### Changes
+* Slimefun block data is now saved in a database instead of the old `.sfb`, `.sfi` and `.sfc` files. This covers block
+  IDs and their data (owner, energy charge, ...), machine inventories, universal inventories and chunk data (e.g.
+  GEO resources). The default is SQLite, a single file at `data-storage/Slimefun/blocks.db`. MySQL can be used instead
+* Changes are written in the background: placing, breaking and moving blocks and inventory changes within about a
+  second, frequent updates such as energy charge every 15 seconds, and everything that is left on shutdown. A crash
+  loses at most these last seconds, instead of everything since the last auto-save. A failed write (e.g. a short MySQL
+  outage) is kept and tried again, never dropped
+* New `storage` section in `config.yml`. Configs without it use the defaults:
+  * `storage.type`: `sqlite` (default) or `mysql`
+  * `storage.flush-interval-seconds` (default `15`): how often energy charge and similar updates are written
+  * `storage.structural-flush-delay-ms` (default `1000`): how soon placed, broken and moved blocks and inventory
+    changes are written
+  * `storage.sqlite.file` (default `data-storage/Slimefun/blocks.db`)
+  * `storage.mysql.host`, `port`, `database`, `username`, `password`, `table-prefix` (default `sf_`; only letters,
+    digits and `_`, at most 32 characters), `use-ssl`, `pool-size` and `connection-timeout-ms`
+* The SQLite and MySQL drivers are downloaded by the server on the first start (`libraries` in `plugin.yml`), so that
+  start needs internet access
+* If the database can't be opened on startup (or the table prefix is invalid), Slimefun logs the error and disables
+  itself, so no block data is lost
+* Existing block files are imported automatically on the first start, once. Afterwards the folders `stored-blocks`,
+  `stored-inventories`, `universal-inventories` and `stored-chunks` are renamed to
+  `<name>.legacy-backup-<timestamp>`; they are never deleted. A corrupt file or entry is skipped with a warning, the
+  rest is still imported. The console shows `Legacy migration finished: X blocks, Y inventories, Z universal
+  inventories, W chunks (N entries skipped)`. Slimefun no longer creates these folders on startup
+* Backups (`options.backup-data`): with SQLite, `data-storage/Slimefun/block-backups/<date>.zip` now contains
+  `blocks.db`, a consistent copy of the database made while it is open. With MySQL no backup is made (an info
+  message says so): back up the database with your MySQL tools. The 20 newest backups are kept; before, the
+  cleanup could delete newer backups instead of the oldest
+* The auto-save (`options.auto-save-delay-in-minutes`) now also writes all unsaved machine inventories, without
+  database work on the main thread
+
+#### Fixes
+* Fixed Slimefun blocks no longer working (and turning into vanilla blocks after a restart) in a world that was
+  unloaded and loaded again quickly, e.g. by Multiverse. The world was still registered with its old, unloaded data,
+  so it kept that, and the next ticker run then removed it completely
+* A world unload that another plugin cancels no longer unregisters the world's Slimefun blocks
+* Shutdown now waits up to 5 seconds for a running ticker cycle, then applies all queued block moves and removals
+  (e.g. moving androids) before saving. If the cycle doesn't finish in time, a warning is logged and they are applied
+  anyway. All unsaved inventories are saved on shutdown
+* Shutdown no longer hangs if a database write never returns: Slimefun gives up after a timeout and logs (SEVERE) how
+  many changes could not be saved
+* Block moves and removals that were queued for a world that is unloaded before the next ticker run are kept until
+  the world is loaded again, instead of failing the whole ticker run
+* Chunk data (e.g. GEO resources) is now loaded together with its world. For a world whose Slimefun data is not
+  loaded, reading chunk data returns nothing and setting it is refused with a warning, so it can never replace the
+  stored data of that chunk
+* If a world's Slimefun data can't be read from the database when the world loads (after a few quick retries), the
+  world is not registered and a SEVERE message names it: its Slimefun blocks don't work, and changes to their blocks,
+  inventories and chunk data are refused, so the stored data stays untouched. Slimefun tries again the next time the
+  world loads, at most once every 60 seconds
+
+#### Tests
+* `TestSqlDialectAndConfig`, `TestInventorySerializer`, `TestSqlBlockStorageBackend`, `TestBlockStorageWriteQueue`,
+  `TestLegacyBlockStorageMigrator` and `TestBlockStoragePersistence`: the database, the write queue (including a
+  stuck write during shutdown), the import of legacy files, restarts, world unload and reload, the ticker shutdown,
+  the auto-save and the backup zip
+
+### Operational notes for server admins
+1. Before installing this version, make a backup of `data-storage/Slimefun/`
+2. On the first start, check the console for `Connecting to the SQLITE block storage...` (or `MYSQL`), then
+   `Migrating legacy Slimefun block storage to SQL...` and `Legacy migration finished: ...`, and check that the old
+   folders were renamed to `*.legacy-backup-<timestamp>`
+3. To use MySQL, set `storage.type: mysql` and the credentials before the first start of this version: the import
+   only runs once, into the database that is configured then. To switch later, copy the 5 tables (`sf_blocks`,
+   `sf_block_inventories`, `sf_universal_inventories`, `sf_chunks`, `sf_metadata`, with your table prefix) from the
+   SQLite file to MySQL
+4. Emergency rollback: stop the server, put the previous Slimefun jar back, and rename the `*.legacy-backup-<timestamp>`
+   folders back to `stored-blocks`, `stored-inventories`, `universal-inventories` and `stored-chunks`. Changes made
+   since the update are only in the database, so they are lost
 
 ## v4.9-fork.10 (6 Dec 2026)
 

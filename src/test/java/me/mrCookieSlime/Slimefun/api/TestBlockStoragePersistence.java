@@ -1,35 +1,50 @@
 package me.mrCookieSlime.Slimefun.api;
 
 import java.io.File;
+import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
+import org.bukkit.event.world.WorldUnloadEvent;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import be.seeseemelk.mockbukkit.MockBukkit;
 import be.seeseemelk.mockbukkit.ServerMock;
 import be.seeseemelk.mockbukkit.entity.PlayerMock;
 
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import io.github.thebusybiscuit.slimefun4.core.services.AutoSavingService;
+import io.github.thebusybiscuit.slimefun4.core.services.BackupService;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.thebusybiscuit.slimefun4.implementation.listeners.WorldListener;
+import io.github.thebusybiscuit.slimefun4.implementation.tasks.TickerTask;
 import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageRecords.BlockRow;
 import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageRecords.ChunkRow;
 import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageRecords.InventoryRow;
@@ -56,6 +71,10 @@ class TestBlockStoragePersistence {
     private static final String TICKING_ID = "PERSISTENCE_TEST_TICKING_BLOCK";
     private static final String MACHINE_ID = "PERSISTENCE_TEST_MACHINE";
     private static final String UNIVERSAL_ID = "PERSISTENCE_TEST_UNIVERSAL";
+    private static final String BLOCKING_TICKER_ID = "PERSISTENCE_TEST_BLOCKING_TICKER";
+
+    private static volatile CountDownLatch tickEntered = new CountDownLatch(1);
+    private static volatile CountDownLatch tickRelease = new CountDownLatch(0);
 
     private static ServerMock server;
     private static Slimefun plugin;
@@ -82,6 +101,28 @@ class TestBlockStoragePersistence {
             }
         });
         ticking.register(plugin);
+
+        SlimefunItem blocking = TestUtilities.mockSlimefunItem(plugin, BLOCKING_TICKER_ID, new ItemStack(Material.FURNACE));
+        blocking.addItemHandler(new BlockTicker() {
+
+            @Override
+            public boolean isSynchronized() {
+                return false;
+            }
+
+            @Override
+            public void tick(Block b, SlimefunItem item, Config data) {
+                // Keeps the async tick "in flight" until the test releases it
+                tickEntered.countDown();
+
+                try {
+                    tickRelease.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        blocking.register(plugin);
 
         new TestPreset(MACHINE_ID, false);
         new TestPreset(UNIVERSAL_ID, true);
@@ -424,6 +465,276 @@ class TestBlockStoragePersistence {
         Assertions.assertNull(newMenu.getItemInSlot(11));
     }
 
+    @Test
+    @DisplayName("Unloading a world and loading it again before the next tick keeps the new BlockStorage")
+    void worldUnloadThenImmediateReloadKeepsWorldRegisteredAndSavesBlocks() throws Exception {
+        World world = TestUtilities.createWorld(server);
+        Location before = new Location(world, 30, 64, 30);
+        Location after = new Location(world, 31, 64, 31);
+
+        BlockStorage.addBlockInfo(before, "id", TICKING_ID);
+        BlockStorage unloaded = BlockStorage.getStorage(world);
+
+        new WorldListener(plugin).onWorldUnload(new WorldUnloadEvent(world));
+        Assertions.assertTrue(unloaded.isMarkedForRemoval());
+        Assertions.assertNull(BlockStorage.getStorage(world), "An unloaded world must not stay registered");
+
+        // Loaded again before the ticker ran
+        BlockStorage reloaded = BlockStorage.getOrCreate(world);
+        Assertions.assertNotSame(unloaded, reloaded);
+        Slimefun.getTickerTask().run();
+
+        Assertions.assertSame(reloaded, BlockStorage.getStorage(world), "The ticker must not evict the newly loaded BlockStorage");
+        Assertions.assertEquals(TICKING_ID, BlockStorage.checkID(before));
+
+        BlockStorage.addBlockInfo(after, "id", TICKING_ID);
+        flush();
+
+        Assertions.assertEquals(TICKING_ID, loadedData(world, after).get("id"), "Blocks placed after the reload must be saved");
+        Assertions.assertEquals(TICKING_ID, loadedData(world, before).get("id"));
+    }
+
+    @Test
+    @DisplayName("A deletion queued for a world that was unloaded waits for the world instead of breaking the tick")
+    void queuedDeletionForAnUnloadedWorldWaitsForItsReload() throws Exception {
+        World unloadedWorld = TestUtilities.createWorld(server);
+        World loadedWorld = TestUtilities.createWorld(server);
+        Location deleted = new Location(unloadedWorld, 33, 64, 33);
+        Location from = new Location(loadedWorld, 34, 64, 34);
+        Location to = new Location(loadedWorld, 35, 64, 35);
+
+        BlockStorage.addBlockInfo(deleted, "id", TICKING_ID);
+        BlockStorage.addBlockInfo(from, "id", TICKING_ID);
+
+        TickerTask ticker = new TickerTask();
+        ticker.queueDelete(deleted, true);
+        new WorldListener(plugin).onWorldUnload(new WorldUnloadEvent(unloadedWorld));
+        ticker.queueMove(from, to);
+
+        List<LogRecord> logs = captureLogs(ticker::run);
+        Assertions.assertTrue(logs.stream().noneMatch(r -> r.getLevel() == Level.SEVERE), "The tick must not fail");
+        Assertions.assertEquals(TICKING_ID, BlockStorage.checkID(to), "The other queued changes must still be applied");
+        Assertions.assertTrue(ticker.isDeletedSoon(deleted), "The deletion must wait for its world");
+
+        // Saved when the world was unloaded, deleted once it is loaded again
+        BlockStorage.getOrCreate(unloadedWorld);
+        Assertions.assertEquals(TICKING_ID, BlockStorage.checkID(deleted));
+        ticker.run();
+
+        Assertions.assertFalse(BlockStorage.hasBlockInfo(deleted));
+        flush();
+        Assertions.assertTrue(backend().loadBlocks(unloadedWorld.getName()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("getOrCreate and the constructor replace a BlockStorage that was marked for removal")
+    void markedStorageIsReplacedOnTheNextLoad() {
+        World world = TestUtilities.createWorld(server);
+        Location l = new Location(world, 32, 64, 32);
+        BlockStorage.addBlockInfo(l, "id", TICKING_ID);
+
+        // Still registered, e.g. when another plugin unloads the world without the event reaching us
+        BlockStorage marked = BlockStorage.getStorage(world);
+        marked.saveAndRemove();
+
+        BlockStorage fresh = BlockStorage.getOrCreate(world);
+        Assertions.assertNotSame(marked, fresh);
+        Assertions.assertSame(fresh, BlockStorage.getStorage(world));
+        Assertions.assertEquals(TICKING_ID, BlockStorage.checkID(l));
+
+        fresh.saveAndRemove();
+        new BlockStorage(world);
+        BlockStorage constructed = BlockStorage.getStorage(world);
+        Assertions.assertNotSame(fresh, constructed);
+        Assertions.assertFalse(constructed.isMarkedForRemoval());
+        Assertions.assertEquals(TICKING_ID, BlockStorage.checkID(l));
+    }
+
+    @Test
+    @DisplayName("TickerTask#haltAndDrain applies moves and deletions queued after the last async tick")
+    void tickerHaltAndDrainProcessesPendingMovesAndDeletesEvenAfterAsyncTick() throws Exception {
+        World world = TestUtilities.createWorld(server);
+        Location deleted = new Location(world, 40, 64, 40);
+        Location from = new Location(world, 41, 64, 41);
+        Location to = new Location(world, 42, 64, 42);
+
+        BlockStorage.addBlockInfo(deleted, "id", TICKING_ID);
+        BlockStorage.addBlockInfo(from, "id", TICKING_ID);
+        BlockStorage.addBlockInfo(from, "owner", "mover");
+        flush();
+
+        TickerTask ticker = new TickerTask();
+        ticker.run();
+
+        ticker.queueDelete(deleted, true);
+        ticker.queueMove(from, to);
+        ticker.haltAndDrain(5000);
+
+        // Applied right away, before anything is written to the database
+        Assertions.assertTrue(ticker.isHalted());
+        Assertions.assertFalse(ticker.isDeletedSoon(deleted));
+        Assertions.assertFalse(ticker.isMovedSoon(from));
+        Assertions.assertFalse(BlockStorage.hasBlockInfo(deleted));
+        Assertions.assertFalse(BlockStorage.hasBlockInfo(from));
+        Assertions.assertEquals("mover", BlockStorage.getLocationInfo(to, "owner"));
+
+        flush();
+        List<BlockRow> rows = backend().loadBlocks(world.getName());
+        Assertions.assertEquals(1, rows.size());
+        Assertions.assertEquals(42, rows.get(0).key().x());
+    }
+
+    @Test
+    @DisplayName("TickerTask#haltAndDrain waits for an async tick that is still running")
+    void tickerHaltAndDrainWaitsForAnInFlightAsyncTick() throws Exception {
+        World world = TestUtilities.createWorld(server);
+        Location ticking = new Location(world, 50, 64, 50);
+        Location from = new Location(world, 51, 64, 51);
+        Location to = new Location(world, 52, 64, 52);
+
+        TickerTask ticker = blockingTicker(ticking);
+        BlockStorage.addBlockInfo(from, "id", TICKING_ID);
+        Thread asyncTick = startBlockedTick(ticker);
+
+        try {
+            ticker.queueMove(from, to);
+
+            Thread drain = new Thread(() -> ticker.haltAndDrain(5000), "Test haltAndDrain");
+            drain.start();
+            drain.join(300);
+            Assertions.assertTrue(drain.isAlive(), "haltAndDrain must wait for the async tick that is still running");
+
+            tickRelease.countDown();
+            drain.join(5000);
+            Assertions.assertFalse(drain.isAlive());
+            asyncTick.join(5000);
+
+            Assertions.assertFalse(BlockStorage.hasBlockInfo(from));
+            Assertions.assertEquals(TICKING_ID, BlockStorage.checkID(to));
+            Assertions.assertFalse(ticker.isMovedSoon(from));
+        } finally {
+            tickRelease.countDown();
+            asyncTick.join(5000);
+        }
+    }
+
+    @Test
+    @DisplayName("TickerTask#haltAndDrain drains anyway (with a warning) if an async tick does not finish in time")
+    void tickerHaltAndDrainDrainsAnywayAfterTheTimeout() throws Exception {
+        World world = TestUtilities.createWorld(server);
+        Location ticking = new Location(world, 53, 64, 53);
+        Location deleted = new Location(world, 54, 64, 54);
+        Location from = new Location(world, 55, 64, 55);
+        Location to = new Location(world, 56, 64, 56);
+
+        TickerTask ticker = blockingTicker(ticking);
+        BlockStorage.addBlockInfo(deleted, "id", TICKING_ID);
+        BlockStorage.addBlockInfo(from, "id", TICKING_ID);
+        Thread asyncTick = startBlockedTick(ticker);
+
+        try {
+            ticker.queueDelete(deleted, true);
+            ticker.queueMove(from, to);
+
+            List<LogRecord> logs = captureLogs(() -> ticker.haltAndDrain(200));
+
+            Assertions.assertTrue(asyncTick.isAlive(), "The stuck tick is still running");
+            Assertions.assertTrue(logs.stream().anyMatch(r -> r.getLevel() == Level.WARNING), "Giving up on the async tick must be logged");
+            Assertions.assertFalse(BlockStorage.hasBlockInfo(deleted));
+            Assertions.assertFalse(BlockStorage.hasBlockInfo(from));
+            Assertions.assertEquals(TICKING_ID, BlockStorage.checkID(to));
+        } finally {
+            tickRelease.countDown();
+            asyncTick.join(5000);
+        }
+    }
+
+    @Test
+    @DisplayName("The backup zip contains a valid copy of the SQLite database as blocks.db")
+    void backupServiceCreatesValidZipContainingBlocksDbForSqlite(@TempDir File directory) throws Exception {
+        World world = TestUtilities.createWorld(server);
+        Location l = new Location(world, 60, 64, 60);
+        BlockStorage.addBlockInfo(l, "id", TICKING_ID);
+        flush();
+
+        List<LogRecord> logs = captureLogs(() -> new BackupService(directory).run(backend()));
+        Assertions.assertTrue(logs.stream().noneMatch(r -> r.getLevel().intValue() >= Level.WARNING.intValue()), "The backup must not log a warning");
+
+        File[] files = directory.listFiles();
+        Assertions.assertNotNull(files);
+        Assertions.assertEquals(1, files.length, "Only the zip must be left: " + Arrays.toString(files));
+        Assertions.assertTrue(files[0].getName().endsWith(".zip"));
+
+        File extracted = new File(directory, "extracted.db");
+
+        try (ZipFile zip = new ZipFile(files[0])) {
+            Assertions.assertEquals(1, zip.size());
+            ZipEntry entry = zip.getEntry("blocks.db");
+            Assertions.assertNotNull(entry);
+
+            try (InputStream input = zip.getInputStream(entry)) {
+                Files.copy(input, extracted.toPath());
+            }
+        }
+
+        byte[] header = new byte[16];
+
+        try (InputStream input = Files.newInputStream(extracted.toPath())) {
+            Assertions.assertEquals(16, input.readNBytes(header, 0, 16));
+        }
+
+        Assertions.assertArrayEquals("SQLite format 3\0".getBytes(StandardCharsets.US_ASCII), header);
+
+        try (SqlBlockStorageBackend copy = new SqlBlockStorageBackend(StorageConfig.sqlite(extracted))) {
+            List<BlockRow> rows = copy.loadBlocks(world.getName());
+            Assertions.assertEquals(1, rows.size());
+            Assertions.assertEquals(TICKING_ID, rows.get(0).blockId());
+        }
+    }
+
+    @Test
+    @DisplayName("The auto-save snapshots dirty menus and writes them with its own flush")
+    void autoSaveSnapshotsDirtyMenusAndFlushesThem() throws Exception {
+        World world = TestUtilities.createWorld(server);
+        Location l = new Location(world, 61, 64, 61);
+
+        BlockStorage.addBlockInfo(l, "id", MACHINE_ID);
+        BlockMenu menu = BlockStorage.getInventory(l);
+        menu.replaceExistingItem(10, new ItemStack(Material.IRON_INGOT, 4));
+        Assertions.assertTrue(menu.isDirty());
+
+        captureLogs(() -> {
+            new AutoSavingService().saveAllBlocks();
+            server.getScheduler().waitAsyncTasksFinished();
+        });
+
+        Assertions.assertFalse(menu.isDirty());
+        Assertions.assertEquals(0, Slimefun.getBlockStorageWriteQueue().getPendingCount());
+        assertItem(storedInventory(world, l).get(10), Material.IRON_INGOT, 4);
+    }
+
+    /**
+     * A new {@link TickerTask} that ticks a block whose async ticker blocks until {@link #tickRelease}.
+     */
+    private static TickerTask blockingTicker(Location ticking) {
+        BlockStorage.addBlockInfo(ticking, "id", BLOCKING_TICKER_ID);
+        ticking.getChunk();
+
+        TickerTask ticker = new TickerTask();
+        ticker.enableTicker(ticking);
+        return ticker;
+    }
+
+    private static Thread startBlockedTick(TickerTask ticker) throws InterruptedException {
+        tickEntered = new CountDownLatch(1);
+        tickRelease = new CountDownLatch(1);
+
+        Thread asyncTick = new Thread(ticker::run, "Test async tick");
+        asyncTick.start();
+        Assertions.assertTrue(tickEntered.await(5, TimeUnit.SECONDS), "The async tick never started");
+        return asyncTick;
+    }
+
     private static Map<Integer, ItemStack> storedInventory(World world, Location l) throws Exception {
         for (InventoryRow row : backend().loadInventories(world.getName())) {
             if (row.key().x() == l.getBlockX() && row.key().y() == l.getBlockY() && row.key().z() == l.getBlockZ()) {
@@ -450,9 +761,24 @@ class TestBlockStoragePersistence {
         field.setAccessible(true);
         Object original = field.get(plugin);
 
+        return captureLogs(() -> {
+            try {
+                field.set(plugin, replacement);
+                runnable.run();
+            } finally {
+                field.set(plugin, original);
+            }
+        });
+    }
+
+    /**
+     * Runs the given code, capturing (and silencing) Slimefun's log.
+     */
+    private static List<LogRecord> captureLogs(ThrowingRunnable runnable) throws Exception {
         Logger logger = plugin.getLogger();
         boolean useParentHandlers = logger.getUseParentHandlers();
-        List<LogRecord> records = new ArrayList<>();
+        // Other threads (e.g. an async flush) may log too
+        List<LogRecord> records = Collections.synchronizedList(new ArrayList<>());
         Handler handler = new Handler() {
 
             @Override
@@ -475,10 +801,8 @@ class TestBlockStoragePersistence {
         logger.setUseParentHandlers(false);
 
         try {
-            field.set(plugin, replacement);
             runnable.run();
         } finally {
-            field.set(plugin, original);
             logger.removeHandler(handler);
             logger.setUseParentHandlers(useParentHandlers);
         }

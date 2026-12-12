@@ -8,7 +8,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -141,7 +140,6 @@ import io.github.thebusybiscuit.slimefun4.utils.tags.SlimefunTag;
 import io.papermc.lib.PaperLib;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.MenuListener;
 import me.mrCookieSlime.Slimefun.api.BlockStorage;
-import me.mrCookieSlime.Slimefun.api.inventory.UniversalBlockMenu;
 
 /**
  * This is the main class of Slimefun.
@@ -157,6 +155,11 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
      * required to run Slimefun.
      */
     private static final int RECOMMENDED_JAVA_VERSION = 17;
+
+    /**
+     * How long {@link #onDisable()} waits for an async tick of the {@link TickerTask} that is still running.
+     */
+    private static final long TICKER_DRAIN_TIMEOUT_MS = 5000L;
 
     /**
      * Our static instance of {@link Slimefun}.
@@ -341,20 +344,30 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
     }
 
     /**
-     * Stops the block storage writer (writing everything that is still queued) and closes the database.
-     * Safe to call when the block storage was never set up.
+     * Closes the block storage database (checkpointing the SQLite WAL) and the temporary database
+     * directory of a unit test. Safe to call when the block storage was never set up.
      */
-    private void shutdownBlockStorage() {
-        stopBlockStorageWriter();
-
+    private void closeBlockStorageBackend() {
         if (blockStorageBackend != null) {
             blockStorageBackend.close();
             blockStorageBackend = null;
         }
 
+        deleteUnitTestStorageDirectory();
+    }
+
+    /**
+     * Stops the block storage writer (writing everything that is still queued) and closes the database.
+     * Safe to call when the block storage was never set up.
+     */
+    private void shutdownBlockStorage() {
+        stopBlockStorageWriter();
+        closeBlockStorageBackend();
         BlockStorage.resetUniversalInventoriesLoaded();
         BlockStorage.forgetFailedWorldLoads();
+    }
 
+    private void deleteUnitTestStorageDirectory() {
         if (unitTestStorageDirectory != null) {
             File[] files = unitTestStorageDirectory.listFiles();
 
@@ -541,54 +554,50 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
             return;
         }
 
-        // Cancel all tasks from this plugin immediately
+        // 1. Cancel all tasks from this plugin immediately
         Bukkit.getScheduler().cancelTasks(this);
 
-        // Finishes all started movements/removals of block data
+        // 2. Stop ticking and finish all started movements/removals of block data (waits for a running async tick)
         try {
-            ticker.halt();
-            ticker.run();
+            ticker.haltAndDrain(TICKER_DRAIN_TIMEOUT_MS);
         } catch (Exception x) {
             getLogger().log(Level.SEVERE, x, () -> "Something went wrong while disabling the ticker task for Slimefun v" + getDescription().getVersion());
         }
 
-        // Kill our Profiler Threads
+        // 3. Kill our Profiler Threads
         profiler.kill();
 
-        // Save all Player Profiles that are still in memory
+        // 4. Save all Player Profiles that are still in memory
         PlayerProfile.iterator().forEachRemaining(profile -> {
             if (profile.isDirty()) {
                 profile.save();
             }
         });
 
-        // Save all registered Worlds
-        for (Map.Entry<String, BlockStorage> entry : getRegistry().getWorlds().entrySet()) {
-            try {
-                entry.getValue().saveAndRemove();
-            } catch (Exception x) {
-                getLogger().log(Level.SEVERE, x, () -> "An Error occurred while saving Slimefun-Blocks in World '" + entry.getKey() + "' for Slimefun " + getVersion());
-            }
+        // 5. Queue all unsaved inventories of every world and the "universal" inventories (ender chests for example)
+        try {
+            BlockStorage.queueAllDirtyInventories();
+        } catch (Exception x) {
+            getLogger().log(Level.SEVERE, x, () -> "An Error occurred while saving Slimefun inventories for Slimefun " + getVersion());
         }
 
-        // Save all "universal" inventories (ender chests for example)
-        for (UniversalBlockMenu menu : registry.getUniversalInventories().values()) {
-            menu.save();
-        }
-
-        // Write everything that is still queued, then stop the writer
+        // 6. Write everything that is still queued, then stop the writer
         stopBlockStorageWriter();
 
-        // Create a new backup zip
+        // 7. Create a new backup of the block storage
         if (config.getBoolean("options.backup-data")) {
-            backupService.run();
+            backupService.run(blockStorageBackend);
         }
 
-        // Close and unload any resources from our Metrics Service
-        metricsService.cleanUp();
+        // 8. Close the block storage database (checkpoints the SQLite WAL)
+        closeBlockStorageBackend();
 
-        // Close the block storage database (the writer was already shut down above)
-        shutdownBlockStorage();
+        // 9. The next start loads the universal inventories again
+        BlockStorage.resetUniversalInventoriesLoaded();
+        BlockStorage.forgetFailedWorldLoads();
+
+        // 10. Close and unload any resources from our Metrics Service
+        metricsService.cleanUp();
 
         // Terminate our Plugin instance
         setInstance(null);
@@ -726,7 +735,8 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
      * This method creates all necessary directories (and sub directories) for Slimefun.
      */
     private void createDirectories() {
-        String[] storageFolders = { "Players", "blocks", "stored-blocks", "stored-inventories", "stored-chunks", "universal-inventories", "waypoints", "block-backups" };
+        // Block data lives in the SQL block storage: the legacy block folders are only read (and renamed) by the migration
+        String[] storageFolders = { "Players", "blocks", "waypoints", "block-backups" };
         String[] pluginFolders = { "scripts", "error-reports", "cache/github", "world-settings" };
 
         for (String folder : storageFolders) {

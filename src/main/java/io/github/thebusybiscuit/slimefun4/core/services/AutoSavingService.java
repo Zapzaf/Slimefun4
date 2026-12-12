@@ -1,21 +1,19 @@
 package io.github.thebusybiscuit.slimefun4.core.services;
 
-import java.util.HashSet;
 import java.util.Iterator;
-import java.util.Set;
 import java.util.logging.Level;
 
 import javax.annotation.Nonnull;
 
-import org.bukkit.Bukkit;
-import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.IllegalPluginAccessException;
 
 import io.github.thebusybiscuit.slimefun4.api.player.PlayerProfile;
 import io.github.thebusybiscuit.slimefun4.core.debug.Debug;
 import io.github.thebusybiscuit.slimefun4.core.debug.TestCase;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageWriteQueue;
 
 import me.mrCookieSlime.Slimefun.api.BlockStorage;
 
@@ -42,7 +40,8 @@ public class AutoSavingService {
         this.interval = interval;
 
         plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, this::saveAllPlayers, 2000L, interval * 60L * 20L);
-        plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, this::saveAllBlocks, 2000L, interval * 60L * 20L);
+        // Inventories are snapshotted on the main thread, the database is written asynchronously
+        plugin.getServer().getScheduler().runTaskTimer(plugin, this::saveAllBlocks, 2000L, interval * 60L * 20L);
     }
 
     /**
@@ -86,32 +85,36 @@ public class AutoSavingService {
     }
 
     /**
-     * This method saves the data of every {@link Block} marked dirty by {@link BlockStorage}.
+     * This method saves the data of every {@link Block}: it queues the contents of every dirty
+     * inventory (of all worlds and the universal inventories) and then writes everything that is
+     * queued to the database, inventories included.
+     * <p>
+     * Call it on the main thread: the inventory snapshots are taken right away, while the database
+     * is written on another thread.
      */
-    private void saveAllBlocks() {
-        Set<BlockStorage> worlds = new HashSet<>();
+    public void saveAllBlocks() {
+        Slimefun plugin = Slimefun.instance();
+        BlockStorageWriteQueue writeQueue = plugin == null ? null : Slimefun.getBlockStorageWriteQueue();
 
-        for (World world : Bukkit.getWorlds()) {
-            BlockStorage storage = BlockStorage.getStorage(world);
-
-            if (storage != null) {
-                storage.computeChanges();
-
-                if (storage.getChanges() > 0) {
-                    worlds.add(storage);
-                }
-            }
+        if (writeQueue == null) {
+            return;
         }
 
-        if (!worlds.isEmpty()) {
-            Slimefun.logger().log(Level.INFO, "Auto-saving block data... (Next auto-save: {0}m)", interval);
+        int inventories = BlockStorage.queueAllDirtyInventories();
+        int changes = writeQueue.getPendingCount();
 
-            for (BlockStorage storage : worlds) {
-                storage.save();
-            }
+        if (changes == 0) {
+            return;
         }
 
-        BlockStorage.saveChunks();
+        Slimefun.logger().log(Level.INFO, "Auto-saving block data ({0} change(s), {1} inventories)... (Next auto-save: {2}m)", new Object[] { changes, inventories, interval });
+
+        try {
+            // Never block the main thread with database I/O
+            plugin.getServer().getScheduler().runTaskAsynchronously(plugin, writeQueue::flushNow);
+        } catch (IllegalPluginAccessException x) {
+            // Slimefun is being disabled: its shutdown writes everything that is queued
+        }
     }
 
 }

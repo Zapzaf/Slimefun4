@@ -8,6 +8,8 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
 
 import javax.annotation.Nonnull;
@@ -58,9 +60,14 @@ public class TickerTask implements Runnable {
      */
     private final Map<BlockPosition, Integer> bugs = new ConcurrentHashMap<>();
 
+    /**
+     * Held for the whole body of {@link #run()}, so a tick never overlaps with another tick
+     * or with {@link #haltAndDrain(long)}.
+     */
+    private final ReentrantLock runLock = new ReentrantLock();
+
     private int tickRate;
-    private boolean halted = false;
-    private boolean running = false;
+    private volatile boolean halted = false;
 
     /**
      * This method starts the {@link TickerTask} on an asynchronous schedule.
@@ -75,32 +82,19 @@ public class TickerTask implements Runnable {
         scheduler.runTaskTimerAsynchronously(plugin, this, 100L, tickRate);
     }
 
-    /**
-     * This method resets this {@link TickerTask} to run again.
-     */
-    private void reset() {
-        running = false;
-    }
-
     @Override
     public void run() {
-        try {
-            // If this method is actually still running... DON'T
-            if (running) {
-                return;
-            }
+        // If this method is actually still running... DON'T
+        if (!runLock.tryLock()) {
+            return;
+        }
 
-            running = true;
+        try {
             Slimefun.getProfiler().start();
             Set<BlockTicker> tickers = new HashSet<>();
 
             // Remove any deleted blocks
-            Iterator<Map.Entry<Location, Boolean>> removals = deletionQueue.entrySet().iterator();
-            while (removals.hasNext()) {
-                Map.Entry<Location, Boolean> entry = removals.next();
-                BlockStorage.deleteLocationInfoUnsafely(entry.getKey(), entry.getValue());
-                removals.remove();
-            }
+            drainDeletions();
 
             // Fixes #2576 - Remove any deleted instances of BlockStorage
             Slimefun.getRegistry().getWorlds().values().removeIf(BlockStorage::isMarkedForRemoval);
@@ -113,23 +107,91 @@ public class TickerTask implements Runnable {
             }
 
             // Move any moved block data
-            Iterator<Map.Entry<Location, Location>> moves = movingQueue.entrySet().iterator();
-            while (moves.hasNext()) {
-                Map.Entry<Location, Location> entry = moves.next();
-                BlockStorage.moveLocationInfoUnsafely(entry.getKey(), entry.getValue());
-                moves.remove();
-            }
+            drainMoves();
 
             // Start a new tick cycle for every BlockTicker
             for (BlockTicker ticker : tickers) {
                 ticker.startNewTick();
             }
 
-            reset();
             Slimefun.getProfiler().stop();
         } catch (Exception | LinkageError x) {
             Slimefun.logger().log(Level.SEVERE, x, () -> "An Exception was caught while ticking the Block Tickers Task for Slimefun v" + Slimefun.getVersion());
-            reset();
+        } finally {
+            runLock.unlock();
+        }
+    }
+
+    private void drainDeletions() {
+        Iterator<Map.Entry<Location, Boolean>> removals = deletionQueue.entrySet().iterator();
+
+        while (removals.hasNext()) {
+            Map.Entry<Location, Boolean> entry = removals.next();
+
+            if (isWorldRegistered(entry.getKey())) {
+                BlockStorage.deleteLocationInfoUnsafely(entry.getKey(), entry.getValue());
+                removals.remove();
+            }
+        }
+    }
+
+    private void drainMoves() {
+        Iterator<Map.Entry<Location, Location>> moves = movingQueue.entrySet().iterator();
+
+        while (moves.hasNext()) {
+            Map.Entry<Location, Location> entry = moves.next();
+
+            if (isWorldRegistered(entry.getKey())) {
+                BlockStorage.moveLocationInfoUnsafely(entry.getKey(), entry.getValue());
+                moves.remove();
+            }
+        }
+    }
+
+    /**
+     * Queued changes in a world without a registered {@link BlockStorage} (e.g. it was unloaded and
+     * saved before this tick) stay queued until the world is loaded again: applying them would fail
+     * and they must not be lost.
+     */
+    private static boolean isWorldRegistered(@Nonnull Location l) {
+        return l.isWorldLoaded() && BlockStorage.isWorldLoaded(l.getWorld());
+    }
+
+    /**
+     * Stops ticking blocks and applies every queued deletion and move of block data on the
+     * calling thread. Used when Slimefun shuts down.
+     * <p>
+     * An async tick that is still running is waited for, up to {@code timeoutMs}: it may still queue
+     * deletions or moves. If it does not finish in time (e.g. an addon's ticker waits for the main
+     * thread, which is the thread calling this), a warning is logged and the queues are drained anyway.
+     *
+     * @param timeoutMs
+     *            How long to wait for a running tick, in milliseconds
+     */
+    public void haltAndDrain(long timeoutMs) {
+        halted = true;
+        boolean locked;
+
+        try {
+            locked = runLock.tryLock(Math.max(0, timeoutMs), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            locked = false;
+        }
+
+        if (!locked) {
+            Slimefun.logger().log(Level.WARNING, "The Slimefun ticker did not finish its current tick within {0} ms, applying the queued block moves and removals anyway", timeoutMs);
+        }
+
+        try {
+            drainDeletions();
+            drainMoves();
+        } catch (Exception | LinkageError x) {
+            Slimefun.logger().log(Level.SEVERE, x, () -> "An Exception was caught while applying the queued block moves and removals for Slimefun v" + Slimefun.getVersion());
+        } finally {
+            if (locked) {
+                runLock.unlock();
+            }
         }
     }
 

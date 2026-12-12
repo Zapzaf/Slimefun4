@@ -158,4 +158,36 @@ class TestSqlBlockStorageBackend {
             Assertions.assertEquals("BACKED_UP", rs.getString(1));
         }
     }
+
+    @Test
+    void sqliteBackupRefusesToOverwriteTheLiveDatabase() throws Exception {
+        File db = new File(tempDir, "live.db");
+
+        try (SqlBlockStorageBackend backend = new SqlBlockStorageBackend(StorageConfig.sqlite(db))) {
+            BlockKey a = new BlockKey("world", 4, 4, 4);
+            backend.applyBatch(List.of(new BlockRow(a, "KEPT", "{}")), List.of(), List.of(), List.of(), Map.of(), List.of(), List.of());
+
+            // The same file, also through another spelling of its path
+            File samePath = new File(new File(tempDir, "sub" + File.separator + ".."), "live.db");
+            SQLException direct = Assertions.assertThrows(SQLException.class, () -> backend.createSqliteBackup(db));
+            SQLException indirect = Assertions.assertThrows(SQLException.class, () -> backend.createSqliteBackup(samePath));
+            Assertions.assertTrue(direct.getMessage().contains("live database"), direct.getMessage());
+            Assertions.assertTrue(indirect.getMessage().contains("live database"), indirect.getMessage());
+
+            Assertions.assertEquals(List.of(new BlockRow(a, "KEPT", "{}")), backend.loadBlocks("world"));
+        }
+    }
+
+    @Test
+    void sqliteBackupCreatesMissingParentDirectories() throws Exception {
+        File db = new File(tempDir, "src.db");
+        File backup = new File(tempDir, "missing" + File.separator + "nested" + File.separator + "backup.db");
+
+        try (SqlBlockStorageBackend backend = new SqlBlockStorageBackend(StorageConfig.sqlite(db))) {
+            backend.applyBatch(List.of(new BlockRow(new BlockKey("world", 1, 1, 1), "NESTED", "{}")), List.of(), List.of(), List.of(), Map.of(), List.of(), List.of());
+            backend.createSqliteBackup(backup);
+        }
+
+        Assertions.assertTrue(backup.length() > 0);
+    }
 }

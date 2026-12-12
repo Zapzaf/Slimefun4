@@ -113,7 +113,8 @@ public class BlockStorage {
     public static BlockStorage getOrCreate(@Nonnull World world) {
         BlockStorage storage = Slimefun.getRegistry().getWorlds().get(world.getName());
 
-        if (storage == null) {
+        // A storage marked for removal belongs to an unloaded world: the world was loaded again
+        if (storage == null || storage.isMarkedForRemoval()) {
             return new BlockStorage(world);
         } else {
             return storage;
@@ -148,6 +149,9 @@ public class BlockStorage {
      * warning), so the stored data is never overwritten by an incomplete copy. A later call (e.g. the
      * next time the world loads) tries again, but not within {@link #FAILED_LOAD_COOLDOWN_MS} of a
      * failed attempt.
+     * <p>
+     * If the world already has a registered {@link BlockStorage}, nothing happens, unless that one
+     * was marked for removal (its world was unloaded): then it is replaced.
      *
      * @param w
      *            The {@link World}
@@ -159,9 +163,19 @@ public class BlockStorage {
             throw new IllegalArgumentException("Slimefun cannot deal with World names that contain a dot: " + w.getName());
         }
 
-        if (Slimefun.getRegistry().getWorlds().containsKey(w.getName())) {
-            // Cancel the loading process if the world was already loaded
-            return;
+        BlockStorage existing = Slimefun.getRegistry().getWorlds().get(w.getName());
+
+        if (existing != null) {
+            if (!existing.isMarkedForRemoval()) {
+                // Cancel the loading process if the world was already loaded
+                return;
+            }
+
+            /*
+             * Left over from an unload of this world (it was saved then): it must never stay registered
+             * for the loaded world, not even if loading fails below.
+             */
+            Slimefun.getRegistry().getWorlds().remove(w.getName(), existing);
         }
 
         SqlBlockStorageBackend backend = Slimefun.getBlockStorageBackend();
@@ -392,15 +406,8 @@ public class BlockStorage {
 
         Slimefun.logger().log(Level.INFO, "Saving block data for world \"{0}\" ({1} change(s) queued)", new Object[] { world.getName(), changes });
 
-        Map<Location, BlockMenu> unsavedInventories = new HashMap<>(inventories);
-        for (Map.Entry<Location, BlockMenu> entry : unsavedInventories.entrySet()) {
-            entry.getValue().save(entry.getKey());
-        }
-
-        Map<String, UniversalBlockMenu> unsavedUniversalInventories = new HashMap<>(Slimefun.getRegistry().getUniversalInventories());
-        for (Map.Entry<String, UniversalBlockMenu> entry : unsavedUniversalInventories.entrySet()) {
-            entry.getValue().save();
-        }
+        queueDirtyInventories();
+        queueDirtyUniversalInventories();
 
         BlockStorageWriteQueue writeQueue = getWriteQueue();
 
@@ -409,6 +416,66 @@ public class BlockStorage {
         }
 
         changes = 0;
+    }
+
+    /**
+     * <strong>Do not call this method!</strong>
+     * This method is used for internal purposes only: it queues the contents of every dirty
+     * {@link BlockMenu} of this world for the database, without writing them yet. Call it on the main
+     * thread (or while Slimefun shuts down), so the snapshots are taken right away.
+     *
+     * @return The number of dirty inventories that were queued
+     */
+    public int queueDirtyInventories() {
+        int dirty = 0;
+
+        for (Map.Entry<Location, BlockMenu> entry : new HashMap<>(inventories).entrySet()) {
+            if (entry.getValue().isDirty()) {
+                dirty++;
+                entry.getValue().save(entry.getKey());
+            }
+        }
+
+        return dirty;
+    }
+
+    /**
+     * <strong>Do not call this method!</strong>
+     * This method is used for internal purposes only: it queues the contents of every dirty
+     * {@link UniversalBlockMenu} for the database, without writing them yet. Call it on the main thread
+     * (or while Slimefun shuts down), so the snapshots are taken right away.
+     *
+     * @return The number of dirty universal inventories that were queued
+     */
+    public static int queueDirtyUniversalInventories() {
+        int dirty = 0;
+
+        for (UniversalBlockMenu menu : new ArrayList<>(Slimefun.getRegistry().getUniversalInventories().values())) {
+            if (menu.isDirty()) {
+                dirty++;
+                menu.save();
+            }
+        }
+
+        return dirty;
+    }
+
+    /**
+     * <strong>Do not call this method!</strong>
+     * This method is used for internal purposes only: it queues the contents of every dirty
+     * {@link BlockMenu} of every registered world and of every dirty {@link UniversalBlockMenu} for the
+     * database, without writing them yet. Call it on the main thread (or while Slimefun shuts down).
+     *
+     * @return The number of dirty inventories that were queued
+     */
+    public static int queueAllDirtyInventories() {
+        int dirty = 0;
+
+        for (BlockStorage storage : new ArrayList<>(Slimefun.getRegistry().getWorlds().values())) {
+            dirty += storage.queueDirtyInventories();
+        }
+
+        return dirty + queueDirtyUniversalInventories();
     }
 
     public void saveAndRemove() {

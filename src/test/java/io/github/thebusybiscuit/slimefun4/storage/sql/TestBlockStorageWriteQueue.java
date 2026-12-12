@@ -313,6 +313,64 @@ class TestBlockStorageWriteQueue {
     }
 
     @Test
+    void shutdownGivesUpOnTheFinalFlushWhenAStuckFlushHoldsTheLock() throws Exception {
+        BlockKey stuck = new BlockKey("world", 20, 64, 20);
+        BlockKey late = new BlockKey("world", 21, 64, 21);
+        queue = new BlockStorageWriteQueue(backend, NO_AUTO_FLUSH_MS, NO_AUTO_FLUSH_MS, logger);
+        queue.setFinalFlushLockTimeoutMs(100);
+        testThreads = Executors.newFixedThreadPool(2);
+
+        // Another flush is stuck inside the database call (e.g. a hanging JDBC call)
+        queue.queueBlockUpsert(stuck, "STUCK", "{}", true);
+        backend.pauseNextCall();
+        Future<?> inFlight = testThreads.submit(queue::flushNow);
+        Assertions.assertTrue(backend.entered.await(5, TimeUnit.SECONDS), "Flush never reached applyBatch");
+
+        queue.queueBlockUpsert(late, "LATE", "{}", true);
+
+        // Must return instead of waiting for the stuck flush
+        Future<?> shutdown = testThreads.submit(queue::shutdown);
+        shutdown.get(5, TimeUnit.SECONDS);
+
+        Assertions.assertTrue(logRecords.stream().anyMatch(r -> r.getLevel() == Level.SEVERE && formatted(r).contains("2 Slimefun block storage changes")), "A SEVERE message must name the 2 pending changes");
+        Assertions.assertEquals(2, queue.getPendingCount());
+
+        backend.release.countDown();
+        inFlight.get(5, TimeUnit.SECONDS);
+
+        // Nothing was dropped: the late write is still queued for an explicit flush
+        queue.flushNow();
+        Assertions.assertEquals(0, queue.getPendingCount());
+        Assertions.assertEquals(2, blocks("world").size());
+    }
+
+    @Test
+    void shutdownStillFlushesWhenTheCallingThreadIsInterruptedAndKeepsTheInterrupt() throws Exception {
+        BlockKey key = new BlockKey("world", 30, 64, 30);
+        queue = new BlockStorageWriteQueue(backend, NO_AUTO_FLUSH_MS, NO_AUTO_FLUSH_MS, logger);
+        queue.start();
+        queue.queueBlockUpsert(key, "INTERRUPTED", "{}", true);
+
+        Thread.currentThread().interrupt();
+        boolean stillInterrupted;
+
+        try {
+            queue.shutdown();
+        } finally {
+            // Also clears the flag again, so it does not leak into other tests
+            stillInterrupted = Thread.interrupted();
+        }
+
+        Assertions.assertTrue(stillInterrupted, "The interrupt must be restored after the final flush");
+        Assertions.assertEquals(0, queue.getPendingCount());
+        Assertions.assertEquals(List.of(new BlockRow(key, "INTERRUPTED", "{}")), blocks("world"));
+    }
+
+    private static String formatted(LogRecord logRecord) {
+        return new java.util.logging.SimpleFormatter().formatMessage(logRecord);
+    }
+
+    @Test
     void nullArgumentsAreRejectedAtTheQueueCallAndNeverQueued() throws Exception {
         BlockKey key = new BlockKey("world", 1, 1, 1);
         BlockKey nullWorld = new BlockKey(null, 1, 1, 1);
