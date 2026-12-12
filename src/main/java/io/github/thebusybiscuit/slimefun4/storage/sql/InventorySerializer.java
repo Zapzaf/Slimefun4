@@ -16,8 +16,9 @@ import me.mrCookieSlime.Slimefun.api.inventory.DirtyChestMenu;
  * and back. This uses no NMS code. The layout ({@code preset} plus one key per slot) matches the legacy
  * {@code .sfi} files.
  * <p>
- * Serialization clones every item, so the resulting {@link String} is a snapshot that can safely be handed
- * to another thread while the main thread keeps mutating the menu.
+ * No items are copied: serialization must run on the thread that owns the items (the main thread). The
+ * {@link String} produced there is the snapshot and is safe to hand
+ * to other threads while the main thread keeps mutating the menu.
  */
 public final class InventorySerializer {
 
@@ -80,6 +81,17 @@ public final class InventorySerializer {
         return serialize(menu.getPreset().getID(), slots);
     }
 
+    /**
+     * Parses the given YAML contents.
+     *
+     * @param yamlContents
+     *            The serialized contents
+     *
+     * @return The parsed {@link YamlConfiguration}
+     *
+     * @throws InvalidConfigurationException
+     *             If the contents are not valid YAML
+     */
     @Nonnull
     public static YamlConfiguration deserializeToYaml(@Nonnull String yamlContents) throws InvalidConfigurationException {
         YamlConfiguration yaml = new YamlConfiguration();
@@ -88,7 +100,15 @@ public final class InventorySerializer {
     }
 
     /**
-     * Reads slots 0 to 53. Absent slots are not part of the returned map.
+     * Reads slots 0 to 53 only (higher slots are ignored). Absent slots are not part of the returned map.
+     *
+     * @param yamlContents
+     *            The serialized contents
+     *
+     * @return The items by slot
+     *
+     * @throws InvalidConfigurationException
+     *             If the contents are not valid YAML
      */
     @Nonnull
     public static Map<Integer, ItemStack> deserializeSlots(@Nonnull String yamlContents) throws InvalidConfigurationException {

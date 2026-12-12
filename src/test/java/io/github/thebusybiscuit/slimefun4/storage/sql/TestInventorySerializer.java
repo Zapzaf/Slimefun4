@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.Map;
 
 import org.bukkit.Material;
+import org.bukkit.block.Block;
+import org.bukkit.entity.Player;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.inventory.ItemStack;
@@ -14,7 +16,12 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.test.mocks.MockItemMetaDeserialization;
+
+import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
+import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
+import me.mrCookieSlime.Slimefun.api.item_transport.ItemTransportFlow;
 
 import be.seeseemelk.mockbukkit.MockBukkit;
 
@@ -23,6 +30,7 @@ class TestInventorySerializer {
     @BeforeAll
     static void load() {
         MockBukkit.mock();
+        MockBukkit.load(Slimefun.class);
         MockItemMetaDeserialization.register();
     }
 
@@ -84,5 +92,44 @@ class TestInventorySerializer {
         Assertions.assertTrue(yaml.contains("3"));
         Assertions.assertFalse(yaml.contains("4"));
         Assertions.assertEquals(1, InventorySerializer.deserializeSlots(yaml.saveToString()).size());
+    }
+
+    @Test
+    void serializeMenuRoundTripsPresetAndSlots() throws Exception {
+        BlockMenuPreset preset = new BlockMenuPreset("SERIALIZER_TEST_PRESET", "Serializer Test") {
+
+            @Override
+            public void init() {
+                setSize(27);
+                for (int i = 0; i < 9; i++) {
+                    addItem(i, new ItemStack(Material.GLASS_PANE), (p, slot, item, action) -> false);
+                }
+            }
+
+            @Override
+            public boolean canOpen(Block b, Player p) {
+                return true;
+            }
+
+            @Override
+            public int[] getSlotsAccessedByItemTransport(ItemTransportFlow flow) {
+                return new int[0];
+            }
+        };
+
+        BlockMenu menu = new BlockMenu(preset, new org.bukkit.Location(MockBukkit.getMock().addSimpleWorld("serializer-world"), 1, 2, 3));
+        menu.replaceExistingItem(10, new ItemStack(Material.DIAMOND, 7));
+        menu.replaceExistingItem(12, new ItemStack(Material.APPLE, 3));
+
+        String serialized = InventorySerializer.serializeMenu(menu);
+
+        Assertions.assertEquals("SERIALIZER_TEST_PRESET", InventorySerializer.deserializeToYaml(serialized).getString("preset"));
+        Map<Integer, ItemStack> restored = InventorySerializer.deserializeSlots(serialized);
+        Assertions.assertEquals(Material.DIAMOND, restored.get(10).getType());
+        Assertions.assertEquals(7, restored.get(10).getAmount());
+        Assertions.assertEquals(Material.APPLE, restored.get(12).getType());
+        Assertions.assertEquals(3, restored.get(12).getAmount());
+        // Preset (decorative) slots are not inventory slots and must not be serialized
+        Assertions.assertFalse(restored.containsKey(0));
     }
 }
