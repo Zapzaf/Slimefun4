@@ -353,6 +353,7 @@ public class Slimefun extends JavaPlugin implements SlimefunAddon {
         }
 
         BlockStorage.resetUniversalInventoriesLoaded();
+        BlockStorage.forgetFailedWorldLoads();
 
         if (unitTestStorageDirectory != null) {
             File[] files = unitTestStorageDirectory.listFiles();

@@ -3,6 +3,7 @@ package me.mrCookieSlime.Slimefun.api;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -81,10 +82,16 @@ public class BlockStorage {
     private static final long[] LOAD_RETRY_DELAYS_MS = { 250, 500 };
 
     /**
+     * No retry is started once loading a world has taken this long, e.g. because a MySQL server is slow
+     * to answer. Connection timeouts are never retried: the pool already waited for a connection.
+     */
+    private static final long LOAD_RETRY_BUDGET_MS = 1000;
+
+    /**
      * After a world failed to load, new attempts for it are skipped for this long, so repeated calls
      * cannot stall the main thread with the retries again and again.
      */
-    static final long FAILED_LOAD_COOLDOWN_MS = 10_000;
+    static final long FAILED_LOAD_COOLDOWN_MS = 60_000;
 
     private static final Map<String, FailedLoad> failedWorldLoads = new ConcurrentHashMap<>();
 
@@ -137,9 +144,10 @@ public class BlockStorage {
      * inventories and chunk data from the database.
      * <p>
      * If the database cannot be read, the world is <strong>not registered</strong>: its Slimefun blocks
-     * do not work and changes to them are not saved, so the stored data is never overwritten by an
-     * incomplete copy. A later call (e.g. the next time the world loads) tries again, but not within
-     * {@link #FAILED_LOAD_COOLDOWN_MS} of a failed attempt.
+     * do not work, and changes to its block data, inventories and chunk data are rejected (with a
+     * warning), so the stored data is never overwritten by an incomplete copy. A later call (e.g. the
+     * next time the world loads) tries again, but not within {@link #FAILED_LOAD_COOLDOWN_MS} of a
+     * failed attempt.
      *
      * @param w
      *            The {@link World}
@@ -191,20 +199,26 @@ public class BlockStorage {
     }
 
     /**
-     * Forgets all failed world loads, so the next {@link BlockStorage} of such a world loads right away.
-     * For unit tests.
+     * <strong>Do not call this method!</strong>
+     * This method is used for internal purposes only: it forgets all failed world loads, so the next
+     * {@link BlockStorage} of such a world loads right away (e.g. after the block storage was closed).
      */
-    static void forgetFailedWorldLoads() {
+    public static void forgetFailedWorldLoads() {
         failedWorldLoads.clear();
     }
 
     @Nullable
     private LoadedRows queryWithRetries(SqlBlockStorageBackend backend) {
         String name = world.getName();
+        long start = System.currentTimeMillis();
         Exception lastError = null;
 
         for (int attempt = 0; attempt <= LOAD_RETRY_DELAYS_MS.length; attempt++) {
             if (attempt > 0) {
+                if (lastError instanceof SQLTransientConnectionException || System.currentTimeMillis() - start > LOAD_RETRY_BUDGET_MS) {
+                    break;
+                }
+
                 try {
                     Thread.sleep(LOAD_RETRY_DELAYS_MS[attempt - 1]);
                 } catch (InterruptedException e) {
@@ -223,8 +237,8 @@ public class BlockStorage {
 
         Exception cause = lastError;
         Slimefun.logger().log(Level.SEVERE, cause, () -> "Could not load the Slimefun blocks of World \"" + name + "\" from the database (" + cause + "). "
-            + "The world is not registered: its Slimefun blocks will not work and changes to them are not saved, so the stored data stays untouched. "
-            + "Slimefun tries again when the world is loaded the next time.");
+            + "The world is not registered: its Slimefun blocks will not work and changes to their blocks and chunk data are not saved, so the stored data stays untouched. "
+            + "Slimefun tries again when the world is loaded the next time (at most once every " + (FAILED_LOAD_COOLDOWN_MS / 1000) + " seconds).");
         return null;
     }
 
@@ -937,8 +951,17 @@ public class BlockStorage {
      * @return Whether this exact {@link BlockMenu} is registered at that {@link Location}
      */
     public static boolean isInventoryAt(@Nonnull Location l, @Nonnull BlockMenu menu) {
-        BlockStorage storage = getStorage(l.getWorld());
-        return storage != null && storage.inventories.get(l) == menu;
+        // Compared by block, so a Location with a yaw, pitch or fractional coordinates still matches
+        Location own = menu.getLocation();
+
+        if (own == null || own.getWorld() == null || l.getWorld() == null
+            || !own.getWorld().getName().equals(l.getWorld().getName())
+            || own.getBlockX() != l.getBlockX() || own.getBlockY() != l.getBlockY() || own.getBlockZ() != l.getBlockZ()) {
+            return false;
+        }
+
+        BlockStorage storage = getStorage(own.getWorld());
+        return storage != null && storage.inventories.get(own) == menu;
     }
 
     public static boolean hasUniversalInventory(String id) {
@@ -1010,6 +1033,15 @@ public class BlockStorage {
     }
 
     public static void setChunkInfo(World world, int x, int z, String key, String value) {
+        if (!isWorldLoaded(world)) {
+            /*
+             * The stored chunk data of this world was not loaded: a new entry with only this key would
+             * replace all the other stored keys of that chunk.
+             */
+            Slimefun.logger().warning("Could not set Chunk info for non-registered World '" + world.getName() + "'. Is some plugin trying to store data in a fake world?");
+            return;
+        }
+
         String serializedChunk = serializeChunk(world, x, z);
         BlockInfoConfig cfg = Slimefun.getRegistry().getChunks().computeIfAbsent(serializedChunk, k -> new BlockInfoConfig());
         cfg.setValue(key, value);

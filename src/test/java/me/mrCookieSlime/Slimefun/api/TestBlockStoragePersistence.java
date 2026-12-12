@@ -3,6 +3,7 @@ package me.mrCookieSlime.Slimefun.api;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -274,9 +275,14 @@ class TestBlockStoragePersistence {
         BlockMenu menu = BlockStorage.getInventory(l);
         menu.replaceExistingItem(10, new ItemStack(Material.DIAMOND, 4));
         menu.save(l);
+        BlockStorage.setChunkInfo(world, 5, 5, "resource-a", "1");
+        BlockStorage.setChunkInfo(world, 5, 5, "resource-b", "2");
         flush();
 
-        try (FailingBackend failing = new FailingBackend(true, false)) {
+        // As after a restart: no chunk data in memory yet
+        Slimefun.getRegistry().getChunks().clear();
+
+        try (FailingBackend failing = new FailingBackend(true, false, false)) {
             List<LogRecord> logs = withBackend(failing, () -> {
                 Slimefun.getRegistry().getWorlds().remove(world.getName());
                 new BlockStorage(world);
@@ -289,9 +295,10 @@ class TestBlockStoragePersistence {
                 Assertions.assertEquals(3, failing.inventoryLoads);
                 Assertions.assertNull(BlockStorage.getStorage(world));
 
-                // Nothing can create an empty inventory or overwrite the block
+                // Nothing can create an empty inventory or overwrite the block or the chunk data
                 Assertions.assertNull(BlockStorage.getInventory(l));
                 BlockStorage.addBlockInfo(l, "id", TICKING_ID);
+                BlockStorage.setChunkInfo(world, 5, 5, "resource-a", "9");
                 saveEverything();
             });
 
@@ -301,11 +308,53 @@ class TestBlockStoragePersistence {
         Assertions.assertEquals(MACHINE_ID, backend().loadBlocks(world.getName()).get(0).blockId());
         assertItem(storedInventory(world, l).get(10), Material.DIAMOND, 4);
 
+        List<ChunkRow> chunks = backend().loadChunks(world.getName());
+        Assertions.assertEquals(1, chunks.size());
+        com.google.gson.JsonObject chunkData = com.google.gson.JsonParser.parseString(chunks.get(0).jsonData()).getAsJsonObject();
+        Assertions.assertEquals("1", chunkData.get("resource-a").getAsString());
+        Assertions.assertEquals("2", chunkData.get("resource-b").getAsString());
+
         // Once the database works again, the world loads with everything
         BlockStorage.forgetFailedWorldLoads();
         simulateRestart(world);
         Assertions.assertEquals(MACHINE_ID, BlockStorage.checkID(l));
         assertItem(BlockStorage.getInventory(l).getItemInSlot(10), Material.DIAMOND, 4);
+        Assertions.assertEquals("2", BlockStorage.getChunkInfo(world, 5, 5, "resource-b"));
+    }
+
+    @Test
+    @DisplayName("A connection timeout is not retried: the pool already waited for a connection")
+    void connectionTimeoutIsNotRetried() throws Exception {
+        World world = TestUtilities.createWorld(server);
+
+        try (FailingBackend failing = new FailingBackend(true, false, true)) {
+            withBackend(failing, () -> {
+                Slimefun.getRegistry().getWorlds().remove(world.getName());
+                new BlockStorage(world);
+
+                Assertions.assertNull(BlockStorage.getStorage(world));
+                Assertions.assertEquals(1, failing.inventoryLoads, "a connection timeout must not be retried");
+            });
+        }
+
+        BlockStorage.forgetFailedWorldLoads();
+        simulateRestart(world);
+    }
+
+    @Test
+    @DisplayName("Saving a menu with a Location that has a yaw, pitch or fractional coordinates still saves it")
+    void menuSavesWithNonBlockLocation() throws Exception {
+        World world = TestUtilities.createWorld(server);
+        Location l = new Location(world, 24, 64, 24);
+
+        BlockStorage.addBlockInfo(l, "id", MACHINE_ID);
+        BlockMenu menu = BlockStorage.getInventory(l);
+        menu.replaceExistingItem(10, new ItemStack(Material.GOLD_INGOT, 3));
+        menu.save(new Location(world, 24.5, 64.2, 24.7, 90F, 45F));
+        flush();
+
+        Assertions.assertFalse(menu.isDirty());
+        assertItem(storedInventory(world, l).get(10), Material.GOLD_INGOT, 3);
     }
 
     @Test
@@ -324,7 +373,7 @@ class TestBlockStoragePersistence {
         Slimefun.getRegistry().getUniversalInventories().clear();
         BlockStorage.resetUniversalInventoriesLoaded();
 
-        try (FailingBackend failing = new FailingBackend(false, true)) {
+        try (FailingBackend failing = new FailingBackend(false, true, false)) {
             withBackend(failing, () -> {
                 Slimefun.getRegistry().getWorlds().remove(world.getName());
                 new BlockStorage(world);
@@ -444,23 +493,30 @@ class TestBlockStoragePersistence {
     }
 
     /**
-     * A backend on the same database file whose inventory reads fail.
+     * A backend on the same database file whose inventory reads fail, either with a plain
+     * {@link SQLException} or with the connection timeout that a pool reports.
      */
     private static class FailingBackend extends SqlBlockStorageBackend {
 
         private final boolean failInventories;
         private final boolean failUniversalInventories;
+        private final boolean connectionTimeout;
         private int inventoryLoads;
         private int universalLoads;
 
-        FailingBackend(boolean failInventories, boolean failUniversalInventories) throws SQLException {
+        FailingBackend(boolean failInventories, boolean failUniversalInventories, boolean connectionTimeout) throws SQLException {
             super(StorageConfig.sqlite(currentDatabaseFile()));
             this.failInventories = failInventories;
             this.failUniversalInventories = failUniversalInventories;
+            this.connectionTimeout = connectionTimeout;
         }
 
         private static File currentDatabaseFile() {
             return Slimefun.getBlockStorageBackend().getSqliteFile().orElseThrow();
+        }
+
+        private SQLException failure() {
+            return connectionTimeout ? new SQLTransientConnectionException("Simulated connection timeout") : new SQLException("Simulated failure");
         }
 
         @Override
@@ -468,7 +524,7 @@ class TestBlockStoragePersistence {
             inventoryLoads++;
 
             if (failInventories) {
-                throw new SQLException("Simulated failure");
+                throw failure();
             }
 
             return super.loadInventories(worldName);
@@ -479,7 +535,7 @@ class TestBlockStoragePersistence {
             universalLoads++;
 
             if (failUniversalInventories) {
-                throw new SQLException("Simulated failure");
+                throw failure();
             }
 
             return super.loadUniversalInventories();
