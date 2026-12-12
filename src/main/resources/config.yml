@@ -52,6 +52,26 @@ options:
   disabled-items:
   - KNOWLEDGE_TOME
 
+storage:
+  # Block, inventory, and chunk storage backend: sqlite (recommended) or mysql
+  type: sqlite
+  # How often (seconds) coalesced volatile updates (e.g. energy-charge) flush to disk
+  flush-interval-seconds: 15
+  # Fast debounce delay (ms) before committing structural changes (place/break/move/inventory)
+  structural-flush-delay-ms: 1000
+  sqlite:
+    file: data-storage/Slimefun/blocks.db
+  mysql:
+    host: localhost
+    port: 3306
+    database: slimefun
+    username: root
+    password: ''
+    table-prefix: sf_
+    use-ssl: false
+    pool-size: 8
+    connection-timeout-ms: 10000
+
 guide:
   show-vanilla-recipes: true
   receive-on-first-join: true

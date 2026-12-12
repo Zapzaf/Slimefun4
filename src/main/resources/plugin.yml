@@ -11,6 +11,11 @@ description: Slimefun basically turns your entire Server into a FTB modpack with
 main: io.github.thebusybiscuit.slimefun4.implementation.Slimefun
 api-version: '1.16'
 
+# JDBC drivers are downloaded by the server at runtime
+libraries:
+- 'org.xerial:sqlite-jdbc:3.49.1.0'
+- 'com.mysql:mysql-connector-j:9.1.0'
+
 # (Soft) dependencies of Slimefun, we hook into these plugins.
 softdepend:
 - PlaceholderAPI
