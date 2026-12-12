@@ -1,7 +1,15 @@
 package me.mrCookieSlime.Slimefun.api;
 
+import java.io.File;
+import java.lang.reflect.Field;
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -23,7 +31,10 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageRecords.BlockRow;
 import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageRecords.ChunkRow;
+import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageRecords.InventoryRow;
+import io.github.thebusybiscuit.slimefun4.storage.sql.InventorySerializer;
 import io.github.thebusybiscuit.slimefun4.storage.sql.SqlBlockStorageBackend;
+import io.github.thebusybiscuit.slimefun4.storage.sql.StorageConfig;
 import io.github.thebusybiscuit.slimefun4.test.TestUtilities;
 import io.github.thebusybiscuit.slimefun4.test.mocks.MockItemMetaDeserialization;
 
@@ -251,6 +262,228 @@ class TestBlockStoragePersistence {
         Assertions.assertEquals(TICKING_ID, data.get("id"));
         Assertions.assertEquals("someone", data.get("owner"));
         Assertions.assertEquals("10", data.get("energy-charge"));
+    }
+
+    @Test
+    @DisplayName("A world whose inventories cannot be loaded is not registered and its stored rows stay untouched")
+    void failedInventoryLoadDoesNotRegisterTheWorld() throws Exception {
+        World world = TestUtilities.createWorld(server);
+        Location l = new Location(world, 20, 64, 20);
+
+        BlockStorage.addBlockInfo(l, "id", MACHINE_ID);
+        BlockMenu menu = BlockStorage.getInventory(l);
+        menu.replaceExistingItem(10, new ItemStack(Material.DIAMOND, 4));
+        menu.save(l);
+        flush();
+
+        try (FailingBackend failing = new FailingBackend(true, false)) {
+            List<LogRecord> logs = withBackend(failing, () -> {
+                Slimefun.getRegistry().getWorlds().remove(world.getName());
+                new BlockStorage(world);
+
+                Assertions.assertNull(BlockStorage.getStorage(world));
+                Assertions.assertEquals(3, failing.inventoryLoads, "one attempt and two retries");
+
+                // A second attempt right after the failure does not stall the main thread again
+                new BlockStorage(world);
+                Assertions.assertEquals(3, failing.inventoryLoads);
+                Assertions.assertNull(BlockStorage.getStorage(world));
+
+                // Nothing can create an empty inventory or overwrite the block
+                Assertions.assertNull(BlockStorage.getInventory(l));
+                BlockStorage.addBlockInfo(l, "id", TICKING_ID);
+                saveEverything();
+            });
+
+            Assertions.assertTrue(logs.stream().anyMatch(r -> r.getLevel() == Level.SEVERE && r.getMessage().contains(world.getName())), "the failure must be logged as SEVERE naming the world");
+        }
+
+        Assertions.assertEquals(MACHINE_ID, backend().loadBlocks(world.getName()).get(0).blockId());
+        assertItem(storedInventory(world, l).get(10), Material.DIAMOND, 4);
+
+        // Once the database works again, the world loads with everything
+        BlockStorage.forgetFailedWorldLoads();
+        simulateRestart(world);
+        Assertions.assertEquals(MACHINE_ID, BlockStorage.checkID(l));
+        assertItem(BlockStorage.getInventory(l).getItemInSlot(10), Material.DIAMOND, 4);
+    }
+
+    @Test
+    @DisplayName("Universal inventories that cannot be loaded are never replaced by empty ones")
+    void failedUniversalInventoryLoadDoesNotOverwriteThem() throws Exception {
+        World loaded = TestUtilities.createWorld(server);
+        World world = TestUtilities.createWorld(server);
+
+        BlockStorage.addBlockInfo(new Location(loaded, 21, 64, 21), "id", UNIVERSAL_ID);
+        UniversalBlockMenu universal = BlockStorage.getUniversalInventory(UNIVERSAL_ID);
+        universal.replaceExistingItem(14, new ItemStack(Material.EMERALD, 6));
+        universal.save();
+        flush();
+
+        // As after a restart: the universal inventories still have to be loaded
+        Slimefun.getRegistry().getUniversalInventories().clear();
+        BlockStorage.resetUniversalInventoriesLoaded();
+
+        try (FailingBackend failing = new FailingBackend(false, true)) {
+            withBackend(failing, () -> {
+                Slimefun.getRegistry().getWorlds().remove(world.getName());
+                new BlockStorage(world);
+
+                Assertions.assertNull(BlockStorage.getStorage(world));
+                Assertions.assertEquals(3, failing.universalLoads, "one attempt and two retries");
+
+                // Placing a universal block in a world that is loaded must not create an empty inventory
+                BlockStorage.addBlockInfo(new Location(loaded, 22, 64, 22), "id", UNIVERSAL_ID);
+                Assertions.assertNull(BlockStorage.getUniversalInventory(UNIVERSAL_ID));
+                saveEverything();
+            });
+        }
+
+        Map<Integer, ItemStack> stored = InventorySerializer.deserializeSlots(backend().loadUniversalInventories().get(UNIVERSAL_ID));
+        assertItem(stored.get(14), Material.EMERALD, 6);
+
+        BlockStorage.forgetFailedWorldLoads();
+        simulateRestart(world);
+        assertItem(BlockStorage.getUniversalInventory(UNIVERSAL_ID).getItemInSlot(14), Material.EMERALD, 6);
+    }
+
+    @Test
+    @DisplayName("Saving a menu after its block was destroyed does not bring its items back")
+    void destroyedMenuIsNotSavedAgain() throws Exception {
+        World world = TestUtilities.createWorld(server);
+        Location l = new Location(world, 23, 64, 23);
+
+        BlockStorage.addBlockInfo(l, "id", MACHINE_ID);
+        BlockMenu menu = BlockStorage.getInventory(l);
+        menu.replaceExistingItem(10, new ItemStack(Material.DIAMOND, 2));
+        menu.save(l);
+        flush();
+
+        // Edited again, then destroyed before the (deferred) save ran
+        menu.replaceExistingItem(11, new ItemStack(Material.APPLE, 1));
+        BlockStorage.deleteLocationInfoUnsafely(l, true);
+        menu.save(l);
+        flush();
+
+        Assertions.assertTrue(storedInventory(world, l).isEmpty(), "the destroyed inventory must stay deleted");
+
+        // A new machine placed there starts empty
+        BlockStorage.addBlockInfo(l, "id", MACHINE_ID);
+        simulateRestart(world);
+        BlockMenu newMenu = BlockStorage.getInventory(l);
+        Assertions.assertNull(newMenu.getItemInSlot(10));
+        Assertions.assertNull(newMenu.getItemInSlot(11));
+    }
+
+    private static Map<Integer, ItemStack> storedInventory(World world, Location l) throws Exception {
+        for (InventoryRow row : backend().loadInventories(world.getName())) {
+            if (row.key().x() == l.getBlockX() && row.key().y() == l.getBlockY() && row.key().z() == l.getBlockZ()) {
+                return InventorySerializer.deserializeSlots(row.yamlContents());
+            }
+        }
+
+        return Map.of();
+    }
+
+    private static void saveEverything() {
+        for (BlockStorage storage : Slimefun.getRegistry().getWorlds().values()) {
+            storage.save();
+        }
+
+        BlockStorage.saveChunks();
+    }
+
+    /**
+     * Runs the given code with another block storage backend, capturing (and silencing) Slimefun's log.
+     */
+    private static List<LogRecord> withBackend(SqlBlockStorageBackend replacement, ThrowingRunnable runnable) throws Exception {
+        Field field = Slimefun.class.getDeclaredField("blockStorageBackend");
+        field.setAccessible(true);
+        Object original = field.get(plugin);
+
+        Logger logger = plugin.getLogger();
+        boolean useParentHandlers = logger.getUseParentHandlers();
+        List<LogRecord> records = new ArrayList<>();
+        Handler handler = new Handler() {
+
+            @Override
+            public void publish(LogRecord logRecord) {
+                records.add(logRecord);
+            }
+
+            @Override
+            public void flush() {
+                // Nothing to flush
+            }
+
+            @Override
+            public void close() {
+                // Nothing to close
+            }
+        };
+
+        logger.addHandler(handler);
+        logger.setUseParentHandlers(false);
+
+        try {
+            field.set(plugin, replacement);
+            runnable.run();
+        } finally {
+            field.set(plugin, original);
+            logger.removeHandler(handler);
+            logger.setUseParentHandlers(useParentHandlers);
+        }
+
+        return records;
+    }
+
+    @FunctionalInterface
+    private interface ThrowingRunnable {
+
+        void run() throws Exception;
+    }
+
+    /**
+     * A backend on the same database file whose inventory reads fail.
+     */
+    private static class FailingBackend extends SqlBlockStorageBackend {
+
+        private final boolean failInventories;
+        private final boolean failUniversalInventories;
+        private int inventoryLoads;
+        private int universalLoads;
+
+        FailingBackend(boolean failInventories, boolean failUniversalInventories) throws SQLException {
+            super(StorageConfig.sqlite(currentDatabaseFile()));
+            this.failInventories = failInventories;
+            this.failUniversalInventories = failUniversalInventories;
+        }
+
+        private static File currentDatabaseFile() {
+            return Slimefun.getBlockStorageBackend().getSqliteFile().orElseThrow();
+        }
+
+        @Override
+        public List<InventoryRow> loadInventories(String worldName) throws SQLException {
+            inventoryLoads++;
+
+            if (failInventories) {
+                throw new SQLException("Simulated failure");
+            }
+
+            return super.loadInventories(worldName);
+        }
+
+        @Override
+        public Map<String, String> loadUniversalInventories() throws SQLException {
+            universalLoads++;
+
+            if (failUniversalInventories) {
+                throw new SQLException("Simulated failure");
+            }
+
+            return super.loadUniversalInventories();
+        }
     }
 
     private static Map<String, String> loadedData(World world, Location l) throws Exception {

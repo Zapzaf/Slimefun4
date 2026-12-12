@@ -74,6 +74,26 @@ public class BlockStorage {
 
     private static volatile boolean universalInventoriesLoaded = false;
 
+    /*
+     * Loading a world runs on the main thread: a few quick retries for transient database errors,
+     * then the world is left unregistered rather than registered with partial data.
+     */
+    private static final long[] LOAD_RETRY_DELAYS_MS = { 250, 500 };
+
+    /**
+     * After a world failed to load, new attempts for it are skipped for this long, so repeated calls
+     * cannot stall the main thread with the retries again and again.
+     */
+    static final long FAILED_LOAD_COOLDOWN_MS = 10_000;
+
+    private static final Map<String, FailedLoad> failedWorldLoads = new ConcurrentHashMap<>();
+
+    /** A failed load of a world, only valid for the backend it failed with (a reload gets a new one). */
+    private record FailedLoad(SqlBlockStorageBackend backend, long timestamp) {}
+
+    /** The rows of one world, plus the universal inventories if they were not loaded yet. */
+    private record LoadedRows(List<BlockRow> blocks, List<ChunkRow> chunks, List<InventoryRow> inventories, @Nullable Map<String, String> universalInventories) {}
+
     private int changes = 0;
     private AtomicBoolean isMarkedForRemoval = new AtomicBoolean(false);
 
@@ -112,6 +132,18 @@ public class BlockStorage {
         return Slimefun.instance() == null ? null : Slimefun.getBlockStorageWriteQueue();
     }
 
+    /**
+     * Creates and registers the {@link BlockStorage} of the given {@link World}, loading its blocks,
+     * inventories and chunk data from the database.
+     * <p>
+     * If the database cannot be read, the world is <strong>not registered</strong>: its Slimefun blocks
+     * do not work and changes to them are not saved, so the stored data is never overwritten by an
+     * incomplete copy. A later call (e.g. the next time the world loads) tries again, but not within
+     * {@link #FAILED_LOAD_COOLDOWN_MS} of a failed attempt.
+     *
+     * @param w
+     *            The {@link World}
+     */
     public BlockStorage(World w) {
         this.world = w;
 
@@ -124,40 +156,92 @@ public class BlockStorage {
             return;
         }
 
-        Slimefun.logger().log(Level.INFO, "Loading Blocks for World \"{0}\"", w.getName());
-        Slimefun.logger().log(Level.INFO, "This may take a long time...");
-
         SqlBlockStorageBackend backend = Slimefun.getBlockStorageBackend();
 
         if (backend == null) {
-            Slimefun.logger().log(Level.SEVERE, "The block storage is not available, no Slimefun blocks were loaded for World \"{0}\"", w.getName());
-        } else {
-            loadBlocks(backend);
-            loadChunks(backend);
-            loadInventories(backend);
+            Slimefun.logger().log(Level.SEVERE, "The block storage is not available, Slimefun blocks in World \"{0}\" will not work", w.getName());
+            return;
         }
+
+        FailedLoad failed = failedWorldLoads.get(w.getName());
+
+        if (failed != null && failed.backend() == backend && System.currentTimeMillis() - failed.timestamp() < FAILED_LOAD_COOLDOWN_MS) {
+            Slimefun.logger().log(Level.WARNING, "Not loading the Slimefun blocks of World \"{0}\" yet, the last attempt failed less than {1} seconds ago", new Object[] { w.getName(), FAILED_LOAD_COOLDOWN_MS / 1000 });
+            return;
+        }
+
+        Slimefun.logger().log(Level.INFO, "Loading Blocks for World \"{0}\"", w.getName());
+        Slimefun.logger().log(Level.INFO, "This may take a long time...");
+
+        LoadedRows rows = queryWithRetries(backend);
+
+        if (rows == null) {
+            failedWorldLoads.put(w.getName(), new FailedLoad(backend, System.currentTimeMillis()));
+            return;
+        }
+
+        failedWorldLoads.remove(w.getName());
+
+        loadBlocks(rows.blocks());
+        loadChunks(rows.chunks());
+        loadInventories(rows.inventories());
+        loadUniversalInventories(rows.universalInventories());
 
         Slimefun.getRegistry().getWorlds().put(world.getName(), this);
     }
 
-    private void loadBlocks(SqlBlockStorageBackend backend) {
+    /**
+     * Forgets all failed world loads, so the next {@link BlockStorage} of such a world loads right away.
+     * For unit tests.
+     */
+    static void forgetFailedWorldLoads() {
+        failedWorldLoads.clear();
+    }
+
+    @Nullable
+    private LoadedRows queryWithRetries(SqlBlockStorageBackend backend) {
+        String name = world.getName();
+        Exception lastError = null;
+
+        for (int attempt = 0; attempt <= LOAD_RETRY_DELAYS_MS.length; attempt++) {
+            if (attempt > 0) {
+                try {
+                    Thread.sleep(LOAD_RETRY_DELAYS_MS[attempt - 1]);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+
+            try {
+                Map<String, String> universal = universalInventoriesLoaded ? null : backend.loadUniversalInventories();
+                return new LoadedRows(backend.loadBlocks(name), backend.loadChunks(name), backend.loadInventories(name), universal);
+            } catch (SQLException | RuntimeException x) {
+                lastError = x;
+            }
+        }
+
+        Exception cause = lastError;
+        Slimefun.logger().log(Level.SEVERE, cause, () -> "Could not load the Slimefun blocks of World \"" + name + "\" from the database (" + cause + "). "
+            + "The world is not registered: its Slimefun blocks will not work and changes to them are not saved, so the stored data stays untouched. "
+            + "Slimefun tries again when the world is loaded the next time.");
+        return null;
+    }
+
+    private void loadBlocks(List<BlockRow> rows) {
         long start = System.currentTimeMillis();
         long totalBlocks = 0;
 
-        try {
-            for (BlockRow row : backend.loadBlocks(world.getName())) {
-                if (loadBlock(row)) {
-                    totalBlocks++;
-                }
+        for (BlockRow row : rows) {
+            if (loadBlock(row)) {
+                totalBlocks++;
             }
-        } catch (SQLException | RuntimeException x) {
-            Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading the Slimefun blocks of World \"" + world.getName() + "\" for Slimefun " + Slimefun.getVersion());
-        } finally {
-            if (totalBlocks > 0) {
-                long time = (System.currentTimeMillis() - start);
-                Slimefun.logger().log(Level.INFO, "Loaded a total of {0} Blocks for World \"{1}\" in {2}ms", new Object[] { totalBlocks, world.getName(), time });
-                Slimefun.logger().log(Level.INFO, "Avg: {0}ms/Block", NumberUtils.roundDecimalNumber((double) time / (double) totalBlocks));
-            }
+        }
+
+        if (totalBlocks > 0) {
+            long time = (System.currentTimeMillis() - start);
+            Slimefun.logger().log(Level.INFO, "Loaded a total of {0} Blocks for World \"{1}\" in {2}ms", new Object[] { totalBlocks, world.getName(), time });
+            Slimefun.logger().log(Level.INFO, "Avg: {0}ms/Block", NumberUtils.roundDecimalNumber((double) time / (double) totalBlocks));
         }
     }
 
@@ -192,33 +276,20 @@ public class BlockStorage {
         }
     }
 
-    private void loadChunks(SqlBlockStorageBackend backend) {
-        try {
-            for (ChunkRow row : backend.loadChunks(world.getName())) {
-                ChunkKey key = row.key();
+    private void loadChunks(List<ChunkRow> rows) {
+        for (ChunkRow row : rows) {
+            ChunkKey key = row.key();
 
-                try {
-                    BlockInfoConfig data = new BlockInfoConfig(parseJSON(row.jsonData()));
-                    Slimefun.getRegistry().getChunks().put(serializeChunk(world, key.chunkX(), key.chunkZ()), data);
-                } catch (Exception x) {
-                    Slimefun.logger().log(Level.WARNING, x, () -> "Failed to load the chunk data " + key + " for Slimefun " + Slimefun.getVersion());
-                }
+            try {
+                BlockInfoConfig data = new BlockInfoConfig(parseJSON(row.jsonData()));
+                Slimefun.getRegistry().getChunks().put(serializeChunk(world, key.chunkX(), key.chunkZ()), data);
+            } catch (Exception x) {
+                Slimefun.logger().log(Level.WARNING, x, () -> "Failed to load the chunk data " + key + " for Slimefun " + Slimefun.getVersion());
             }
-        } catch (SQLException | RuntimeException x) {
-            Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading the chunk data of World \"" + world.getName() + "\" for Slimefun " + Slimefun.getVersion());
         }
     }
 
-    private void loadInventories(SqlBlockStorageBackend backend) {
-        List<InventoryRow> rows;
-
-        try {
-            rows = backend.loadInventories(world.getName());
-        } catch (SQLException | RuntimeException x) {
-            Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading the Block Inventories of World \"" + world.getName() + "\" for Slimefun " + Slimefun.getVersion());
-            rows = List.of();
-        }
-
+    private void loadInventories(List<InventoryRow> rows) {
         for (InventoryRow row : rows) {
             BlockKey key = row.key();
 
@@ -239,26 +310,13 @@ public class BlockStorage {
                 Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading this Block Inventory: " + key);
             }
         }
-
-        loadUniversalInventories(backend);
     }
 
-    private static synchronized void loadUniversalInventories(SqlBlockStorageBackend backend) {
-        if (universalInventoriesLoaded) {
+    private static synchronized void loadUniversalInventories(@Nullable Map<String, String> rows) {
+        // Null if they were already loaded when the rows were read
+        if (rows == null || universalInventoriesLoaded) {
             return;
         }
-
-        Map<String, String> rows;
-
-        try {
-            rows = backend.loadUniversalInventories();
-        } catch (SQLException | RuntimeException x) {
-            // Not marked as loaded: the next world that loads tries again
-            Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading the universal Inventories for Slimefun " + Slimefun.getVersion());
-            return;
-        }
-
-        universalInventoriesLoaded = true;
 
         for (Map.Entry<String, String> row : rows.entrySet()) {
             try {
@@ -271,6 +329,8 @@ public class BlockStorage {
                 Slimefun.logger().log(Level.SEVERE, x, () -> "An Error occurred while loading this universal Inventory: " + row.getKey());
             }
         }
+
+        universalInventoriesLoaded = true;
     }
 
     /**
@@ -575,7 +635,10 @@ public class BlockStorage {
 
         if (preset != null) {
             if (BlockMenuPreset.isUniversalInventory(id)) {
-                Slimefun.getRegistry().getUniversalInventories().computeIfAbsent(id, key -> new UniversalBlockMenu(preset));
+                // A new (empty) universal inventory saves itself: never do that before the stored ones were loaded
+                if (universalInventoriesLoaded) {
+                    Slimefun.getRegistry().getUniversalInventories().computeIfAbsent(id, key -> new UniversalBlockMenu(preset));
+                }
             } else if (!storage.hasInventory(l)) {
                 // All saved inventories of this world were loaded with it, so this block has none yet
                 storage.loadInventory(l, preset);
@@ -859,6 +922,23 @@ public class BlockStorage {
 
     public boolean hasInventory(Location l) {
         return inventories.containsKey(l);
+    }
+
+    /**
+     * <strong>Do not call this method!</strong>
+     * This method is used for internal purposes only: it checks whether the given {@link BlockMenu} is
+     * (still) the inventory at the given {@link Location}, without creating one.
+     *
+     * @param l
+     *            The {@link Location}
+     * @param menu
+     *            The {@link BlockMenu}
+     *
+     * @return Whether this exact {@link BlockMenu} is registered at that {@link Location}
+     */
+    public static boolean isInventoryAt(@Nonnull Location l, @Nonnull BlockMenu menu) {
+        BlockStorage storage = getStorage(l.getWorld());
+        return storage != null && storage.inventories.get(l) == menu;
     }
 
     public static boolean hasUniversalInventory(String id) {

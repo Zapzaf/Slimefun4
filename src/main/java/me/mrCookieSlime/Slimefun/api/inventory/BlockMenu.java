@@ -9,6 +9,8 @@ import io.github.bakedlibs.dough.config.Config;
 import io.github.thebusybiscuit.slimefun4.storage.sql.BlockStorageWriteQueue;
 import io.github.thebusybiscuit.slimefun4.storage.sql.InventorySerializer;
 
+import me.mrCookieSlime.Slimefun.api.BlockStorage;
+
 // This class will be deprecated, relocated and rewritten in a future version.
 public class BlockMenu extends DirtyChestMenu {
 
@@ -90,6 +92,15 @@ public class BlockMenu extends DirtyChestMenu {
         BlockStorageWriteQueue writeQueue = MenuPersistence.getWriteQueue();
 
         if (!isDirty() || writeQueue == null) {
+            return;
+        }
+
+        /*
+         * Only the menu that BlockStorage holds at this location may be saved there. A menu whose block
+         * was destroyed (e.g. before a deferred save ran, or while a player still had it open) would
+         * otherwise bring its deleted contents back, and a new machine placed there would get them.
+         */
+        if (!BlockStorage.isInventoryAt(l, this)) {
             return;
         }
 
