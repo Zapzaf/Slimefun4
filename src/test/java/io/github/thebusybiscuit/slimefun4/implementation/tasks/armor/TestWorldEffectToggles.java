@@ -2,6 +2,7 @@ package io.github.thebusybiscuit.slimefun4.implementation.tasks.armor;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.util.Arrays;
 
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -94,11 +95,18 @@ class TestWorldEffectToggles {
     @Test
     void radiationOffDecaysExistingExposure() throws Exception {
         Player a = playerIn(worldA);
+        Player b = playerIn(worldB);
+        a.getInventory().setItemInMainHand(uranium.item().clone());
+        b.getInventory().setItemInMainHand(uranium.item().clone());
         RadiationUtils.addExposure(a, 5);
+        RadiationUtils.addExposure(b, 5);
 
-        new RadiationTask().onPlayerTick(a, profile(a));
+        RadiationTask task = new RadiationTask();
+        task.onPlayerTick(a, profile(a));
+        task.onPlayerTick(b, profile(b));
 
         Assertions.assertEquals(4, RadiationUtils.getExposure(a));
+        Assertions.assertTrue(RadiationUtils.getExposure(b) > 5);
     }
 
     @Test
@@ -115,6 +123,6 @@ class TestWorldEffectToggles {
         server.getScheduler().performOneTick();
 
         Assertions.assertTrue(a.getActivePotionEffects().isEmpty());
-        Assertions.assertTrue(b.getActivePotionEffects().containsAll(java.util.Arrays.asList(EFFECTS)));
+        Assertions.assertTrue(b.getActivePotionEffects().containsAll(Arrays.asList(EFFECTS)));
     }
 }
