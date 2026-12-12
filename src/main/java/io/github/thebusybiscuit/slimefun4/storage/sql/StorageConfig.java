@@ -64,24 +64,44 @@ public final class StorageConfig {
      *             If the table prefix is invalid
      */
     public static @Nonnull StorageConfig fromConfig(@Nonnull Config cfg) {
-        String type = cfg.contains("storage.type") ? cfg.getString("storage.type") : "sqlite";
-        SqlDialect dialect = "mysql".equals(type == null ? null : type.trim().toLowerCase(Locale.ROOT)) ? SqlDialect.MYSQL : SqlDialect.SQLITE;
+        SqlDialect dialect = parseDialect(cfg);
 
         return new StorageConfig(
             dialect,
-            getInt(cfg, "storage.flush-interval-seconds", DEFAULT_FLUSH_INTERVAL_SECONDS),
-            getLong(cfg, "storage.structural-flush-delay-ms", DEFAULT_STRUCTURAL_FLUSH_DELAY_MS),
+            Math.max(1, getInt(cfg, "storage.flush-interval-seconds", DEFAULT_FLUSH_INTERVAL_SECONDS)),
+            Math.max(0L, getLong(cfg, "storage.structural-flush-delay-ms", DEFAULT_STRUCTURAL_FLUSH_DELAY_MS)),
             new File(getString(cfg, "storage.sqlite.file", DEFAULT_SQLITE_FILE)),
             getString(cfg, "storage.mysql.host", "localhost"),
-            getInt(cfg, "storage.mysql.port", 3306),
+            parsePort(getInt(cfg, "storage.mysql.port", 3306)),
             getString(cfg, "storage.mysql.database", "slimefun"),
             getString(cfg, "storage.mysql.username", "root"),
             getString(cfg, "storage.mysql.password", ""),
             getString(cfg, "storage.mysql.table-prefix", DEFAULT_TABLE_PREFIX),
             cfg.contains("storage.mysql.use-ssl") ? cfg.getBoolean("storage.mysql.use-ssl") : false,
-            getInt(cfg, "storage.mysql.pool-size", 8),
+            Math.max(1, getInt(cfg, "storage.mysql.pool-size", 8)),
             getLong(cfg, "storage.mysql.connection-timeout-ms", 10000L)
         );
+    }
+
+    private static SqlDialect parseDialect(Config cfg) {
+        if (!cfg.contains("storage.type")) {
+            return SqlDialect.SQLITE;
+        }
+
+        String type = cfg.getString("storage.type");
+        String normalized = type == null ? "" : type.trim().toLowerCase(Locale.ROOT);
+
+        if (normalized.equals("sqlite")) {
+            return SqlDialect.SQLITE;
+        } else if (normalized.equals("mysql")) {
+            return SqlDialect.MYSQL;
+        }
+
+        throw new IllegalArgumentException("Unknown storage.type '" + type + "', valid values are: sqlite, mysql");
+    }
+
+    private static int parsePort(int port) {
+        return port >= 1 && port <= 65535 ? port : 3306;
     }
 
     private static String getString(Config cfg, String path, String def) {

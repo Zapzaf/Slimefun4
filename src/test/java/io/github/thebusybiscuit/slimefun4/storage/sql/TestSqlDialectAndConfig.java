@@ -124,4 +124,27 @@ class TestSqlDialectAndConfig {
         Assertions.assertThrows(IllegalArgumentException.class, () -> SqlDialect.SQLITE.upsertBlockSql("bad prefix"));
         Assertions.assertThrows(IllegalArgumentException.class, () -> SqlDialect.MYSQL.createTableStatements("a-b"));
     }
+
+    @Test
+    void rejectsUnknownStorageType() throws IOException {
+        Config cfg = configWith("storage:\n  type: postgres\n");
+        IllegalArgumentException e = Assertions.assertThrows(IllegalArgumentException.class, () -> StorageConfig.fromConfig(cfg));
+        Assertions.assertTrue(e.getMessage().contains("sqlite") && e.getMessage().contains("mysql"));
+    }
+
+    @Test
+    void clampsNumericSettings() throws IOException {
+        StorageConfig cfg = StorageConfig.fromConfig(configWith(String.join("\n",
+            "storage:",
+            "  flush-interval-seconds: 0",
+            "  structural-flush-delay-ms: -5",
+            "  mysql:",
+            "    port: 70000",
+            "    pool-size: 0",
+            "")));
+        Assertions.assertEquals(1, cfg.getFlushIntervalSeconds());
+        Assertions.assertEquals(0L, cfg.getStructuralFlushDelayMs());
+        Assertions.assertEquals(3306, cfg.getPort());
+        Assertions.assertEquals(1, cfg.getPoolSize());
+    }
 }
