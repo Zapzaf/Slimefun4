@@ -116,6 +116,11 @@ class TestSqlDialectAndConfig {
         Assertions.assertFalse(mysql.contains("CREATE INDEX"));
         Assertions.assertTrue(mysql.contains("INDEX idx_sf_blocks_world (world)"));
         Assertions.assertTrue(mysql.contains("MEDIUMTEXT"));
+        // Block and chunk JSON can exceed MySQL's 64 KB TEXT limit
+        Assertions.assertFalse(mysql.contains("data TEXT"));
+        Assertions.assertTrue(mysql.contains("block_id VARCHAR(128) NOT NULL, data MEDIUMTEXT NOT NULL"));
+        Assertions.assertTrue(mysql.contains("chunk_z INT NOT NULL, data MEDIUMTEXT NOT NULL"));
+        Assertions.assertTrue(sqlite.contains("data TEXT NOT NULL"));
         Assertions.assertTrue(sqlite.contains("sf_metadata"));
     }
 

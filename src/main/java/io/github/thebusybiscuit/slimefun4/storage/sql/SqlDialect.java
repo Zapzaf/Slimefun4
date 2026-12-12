@@ -71,7 +71,7 @@ public enum SqlDialect {
             // MySQL has no CREATE INDEX IF NOT EXISTS, so secondary indexes are declared inline
             statements.add("CREATE TABLE IF NOT EXISTS " + p + "blocks ("
                 + "world VARCHAR(128) NOT NULL, x INT NOT NULL, y INT NOT NULL, z INT NOT NULL, "
-                + "block_id VARCHAR(128) NOT NULL, data TEXT NOT NULL, "
+                + "block_id VARCHAR(128) NOT NULL, data MEDIUMTEXT NOT NULL, "
                 + "PRIMARY KEY (world, x, y, z), INDEX idx_" + p + "blocks_world (world))");
 
             statements.add("CREATE TABLE IF NOT EXISTS " + p + "block_inventories ("
@@ -84,7 +84,7 @@ public enum SqlDialect {
 
             statements.add("CREATE TABLE IF NOT EXISTS " + p + "chunks ("
                 + "world VARCHAR(128) NOT NULL, chunk_x INT NOT NULL, chunk_z INT NOT NULL, "
-                + "data TEXT NOT NULL, PRIMARY KEY (world, chunk_x, chunk_z), INDEX idx_" + p + "chunks_world (world))");
+                + "data MEDIUMTEXT NOT NULL, PRIMARY KEY (world, chunk_x, chunk_z), INDEX idx_" + p + "chunks_world (world))");
 
             statements.add("CREATE TABLE IF NOT EXISTS " + p + "metadata ("
                 + "meta_key VARCHAR(64) NOT NULL PRIMARY KEY, meta_value VARCHAR(255) NOT NULL)");

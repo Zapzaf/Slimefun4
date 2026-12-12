@@ -59,6 +59,8 @@ class TestBlockStorageWriteQueue {
 
     @BeforeEach
     void setUp() throws SQLException {
+        // Keep test output clean; warnings are captured and asserted instead
+        logger.setUseParentHandlers(false);
         logger.addHandler(captureHandler);
         backend = new RecordingBackend(StorageConfig.sqlite(new File(tempDir, "blocks.db")));
     }
@@ -84,6 +86,7 @@ class TestBlockStorageWriteQueue {
             }
 
             logger.removeHandler(captureHandler);
+            logger.setUseParentHandlers(true);
         }
     }
 
@@ -307,6 +310,49 @@ class TestBlockStorageWriteQueue {
         queue.flushNow();
         Assertions.assertEquals(List.of(new BlockRow(key, "LATE", "{}")), blocks("world"));
         Assertions.assertEquals(0, queue.getPendingCount());
+    }
+
+    @Test
+    void nullArgumentsAreRejectedAtTheQueueCallAndNeverQueued() throws Exception {
+        BlockKey key = new BlockKey("world", 1, 1, 1);
+        BlockKey nullWorld = new BlockKey(null, 1, 1, 1);
+        ChunkKey chunk = new ChunkKey("world", 0, 0);
+        ChunkKey nullWorldChunk = new ChunkKey(null, 0, 0);
+        queue = new BlockStorageWriteQueue(backend, NO_AUTO_FLUSH_MS, NO_AUTO_FLUSH_MS, logger);
+
+        List<Runnable> invalidCalls = List.of(
+            () -> queue.queueBlockUpsert(null, "ID", "{}", true),
+            () -> queue.queueBlockUpsert(nullWorld, "ID", "{}", true),
+            () -> queue.queueBlockUpsert(key, null, "{}", true),
+            () -> queue.queueBlockUpsert(key, "ID", null, false),
+            () -> queue.queueBlockDelete(null),
+            () -> queue.queueBlockDelete(nullWorld),
+            () -> queue.queueInventoryUpsert(null, "ID", "yaml"),
+            () -> queue.queueInventoryUpsert(nullWorld, "ID", "yaml"),
+            () -> queue.queueInventoryUpsert(key, null, "yaml"),
+            () -> queue.queueInventoryUpsert(key, "ID", null),
+            () -> queue.queueInventoryDelete(null),
+            () -> queue.queueInventoryDelete(nullWorld),
+            () -> queue.queueUniversalInventoryUpsert(null, "yaml"),
+            () -> queue.queueUniversalInventoryUpsert("ID", null),
+            () -> queue.queueChunkUpsert(null, "{}"),
+            () -> queue.queueChunkUpsert(nullWorldChunk, "{}"),
+            () -> queue.queueChunkUpsert(chunk, null),
+            () -> queue.queueChunkDelete(null),
+            () -> queue.queueChunkDelete(nullWorldChunk)
+        );
+
+        for (int i = 0; i < invalidCalls.size(); i++) {
+            Assertions.assertThrows(NullPointerException.class, invalidCalls.get(i)::run, "Invalid call #" + i + " was accepted");
+            Assertions.assertEquals(0, queue.getPendingCount(), "Invalid call #" + i + " entered the pending maps");
+        }
+
+        // Saving keeps working: no invalid entry poisons later batches
+        queue.queueBlockUpsert(key, "ID", "{}", true);
+        queue.flushNow();
+        Assertions.assertEquals(0, queue.getPendingCount());
+        Assertions.assertEquals(List.of(new BlockRow(key, "ID", "{}")), blocks("world"));
+        Assertions.assertTrue(logRecords.stream().noneMatch(r -> r.getLevel().intValue() >= Level.WARNING.intValue()));
     }
 
     private record BatchCall(List<BlockRow> blockUpserts, List<BlockKey> blockDeletes) {}

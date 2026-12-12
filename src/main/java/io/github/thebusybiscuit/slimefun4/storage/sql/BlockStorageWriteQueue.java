@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -135,9 +136,13 @@ public class BlockStorageWriteQueue {
      * Queues an upsert of a block. Structural changes (placing, moving, changing the id) are flushed
      * after the debounce delay; volatile changes (e.g. {@code energy-charge}) wait for the periodic
      * flush. A volatile upsert that replaces a pending structural operation keeps its urgency.
+     * <p>
+     * All queue methods reject {@code null} arguments (including a {@code null} world name in a key)
+     * with a {@link NullPointerException} before anything is queued: every column is {@code NOT NULL},
+     * so a single such entry would otherwise fail every later batch.
      */
     public void queueBlockUpsert(@Nonnull BlockKey key, @Nonnull String blockId, @Nonnull String jsonData, boolean structural) {
-        BlockRow row = new BlockRow(key, blockId, jsonData);
+        BlockRow row = new BlockRow(requireValid(key), Objects.requireNonNull(blockId, "blockId"), Objects.requireNonNull(jsonData, "jsonData"));
         PendingOp<BlockRow> op = blocks.compute(key, (k, previous) -> new PendingOp<>(seqGen.incrementAndGet(), row, structural || (previous != null && previous.structural)));
 
         if (op.structural) {
@@ -147,32 +152,47 @@ public class BlockStorageWriteQueue {
 
     /** Queues the deletion of a block, replacing any pending upsert for it. Always structural. */
     public void queueBlockDelete(@Nonnull BlockKey key) {
-        queueStructural(blocks, key, null);
+        queueStructural(blocks, requireValid(key), null);
     }
 
     /** Queues an upsert of a block inventory. Always structural. */
     public void queueInventoryUpsert(@Nonnull BlockKey key, @Nonnull String presetId, @Nonnull String yamlContents) {
-        queueStructural(inventories, key, new InventoryRow(key, presetId, yamlContents));
+        InventoryRow row = new InventoryRow(requireValid(key), Objects.requireNonNull(presetId, "presetId"), Objects.requireNonNull(yamlContents, "yamlContents"));
+        queueStructural(inventories, key, row);
     }
 
     /** Queues the deletion of a block inventory, replacing any pending upsert for it. Always structural. */
     public void queueInventoryDelete(@Nonnull BlockKey key) {
-        queueStructural(inventories, key, null);
+        queueStructural(inventories, requireValid(key), null);
     }
 
     /** Queues an upsert of a universal inventory. Always structural. */
     public void queueUniversalInventoryUpsert(@Nonnull String presetId, @Nonnull String yamlContents) {
-        queueStructural(universalInventories, presetId, yamlContents);
+        Objects.requireNonNull(presetId, "presetId");
+        queueStructural(universalInventories, presetId, Objects.requireNonNull(yamlContents, "yamlContents"));
     }
 
     /** Queues an upsert of chunk data. Always structural. */
     public void queueChunkUpsert(@Nonnull ChunkKey key, @Nonnull String jsonData) {
-        queueStructural(chunks, key, new ChunkRow(key, jsonData));
+        ChunkRow row = new ChunkRow(requireValid(key), Objects.requireNonNull(jsonData, "jsonData"));
+        queueStructural(chunks, key, row);
     }
 
     /** Queues the deletion of chunk data, replacing any pending upsert for it. Always structural. */
     public void queueChunkDelete(@Nonnull ChunkKey key) {
-        queueStructural(chunks, key, null);
+        queueStructural(chunks, requireValid(key), null);
+    }
+
+    private static BlockKey requireValid(BlockKey key) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(key.world(), "key.world");
+        return key;
+    }
+
+    private static ChunkKey requireValid(ChunkKey key) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(key.world(), "key.world");
+        return key;
     }
 
     private <K, V> void queueStructural(Map<K, PendingOp<V>> map, K key, @Nullable V value) {
@@ -182,7 +202,8 @@ public class BlockStorageWriteQueue {
     }
 
     /**
-     * @return The number of pending operations (one per key and table)
+     * @return The number of pending operations (one per key and table). This is approximate while
+     *         other threads are queueing or flushing.
      */
     public int getPendingCount() {
         return blocks.size() + inventories.size() + universalInventories.size() + chunks.size();
@@ -362,6 +383,7 @@ public class BlockStorageWriteQueue {
      */
     private static final class PendingOp<V> {
 
+        // For diagnostics and ordering only: equality is identity on purpose (no record, no seq-based equals)
         private final long seq;
         private final V value;
         private final boolean structural;
