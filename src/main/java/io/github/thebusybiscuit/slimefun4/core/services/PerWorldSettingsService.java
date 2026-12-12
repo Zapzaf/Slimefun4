@@ -1,42 +1,46 @@
 package io.github.thebusybiscuit.slimefun4.core.services;
 
 import java.io.File;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
+import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import javax.annotation.Nonnull;
 
 import org.apache.commons.lang.Validate;
+import org.bukkit.Bukkit;
 import org.bukkit.Server;
 import org.bukkit.World;
 
-import io.github.bakedlibs.dough.collections.OptionalMap;
 import io.github.bakedlibs.dough.config.Config;
 import io.github.thebusybiscuit.slimefun4.api.MinecraftVersion;
 import io.github.thebusybiscuit.slimefun4.api.SlimefunAddon;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import io.github.thebusybiscuit.slimefun4.api.worlds.SlimefunEffect;
+import io.github.thebusybiscuit.slimefun4.core.services.worlds.WorldSettings;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 
 /**
- * This Service is responsible for disabling a {@link SlimefunItem} in a certain {@link World}.
+ * This Service is responsible for disabling a {@link SlimefunItem} and Slimefun effects in a certain {@link World}.
+ * Settings are kept as immutable {@link WorldSettings} snapshots, so they can be read from async threads
+ * while a reload is running.
  * 
  * @author TheBusyBiscuit
  *
  */
 public class PerWorldSettingsService {
 
-    private final Slimefun plugin;
+    private static final String[] LIST_KEYS = { "disabled-items", "disabled-addons", "disabled-effects" };
 
-    private final OptionalMap<UUID, Set<String>> disabledItems = new OptionalMap<>(HashMap::new);
-    private final Map<SlimefunAddon, Set<String>> disabledAddons = new HashMap<>();
-    private final Set<UUID> disabledWorlds = new HashSet<>();
+    private final Slimefun plugin;
+    private final Map<UUID, WorldSettings> settings = new ConcurrentHashMap<>();
+
+    /** Lets tests exercise the file writing that is normally skipped during unit tests. */
+    volatile boolean forceSaveOnLoad = false;
 
     public PerWorldSettingsService(@Nonnull Slimefun plugin) {
         this.plugin = plugin;
@@ -62,7 +66,23 @@ public class PerWorldSettingsService {
      */
     public void load(@Nonnull World world) {
         Validate.notNull(world, "Cannot load a world that is null");
-        disabledItems.putIfAbsent(world.getUID(), loadWorldFromConfig(world));
+        get(world);
+    }
+
+    /**
+     * This re-reads the settings file of every currently loaded {@link World}.
+     * 
+     * @return The amount of reloaded {@link World Worlds}
+     */
+    public int reload() {
+        int count = 0;
+
+        for (World world : Bukkit.getWorlds()) {
+            settings.put(world.getUID(), readFromFile(world));
+            count++;
+        }
+
+        return count;
     }
 
     /**
@@ -79,13 +99,26 @@ public class PerWorldSettingsService {
         Validate.notNull(world, "The world cannot be null");
         Validate.notNull(item, "The SlimefunItem cannot be null");
 
-        Set<String> items = disabledItems.computeIfAbsent(world.getUID(), id -> loadWorldFromConfig(world));
+        WorldSettings snapshot = get(world);
+        return snapshot.isWorldEnabled() && !snapshot.isItemDisabled(item);
+    }
 
-        if (disabledWorlds.contains(world.getUID())) {
-            return false;
-        }
+    /**
+     * This checks whether the given {@link SlimefunEffect} is enabled in the given {@link World}.
+     * 
+     * @param world
+     *            The {@link World} to check
+     * @param effect
+     *            The {@link SlimefunEffect} to check
+     * 
+     * @return Whether the effect is enabled. This is always false if the {@link World} is disabled.
+     */
+    public boolean isEffectEnabled(@Nonnull World world, @Nonnull SlimefunEffect effect) {
+        Validate.notNull(world, "The world cannot be null");
+        Validate.notNull(effect, "The effect cannot be null");
 
-        return !items.contains(item.getId());
+        WorldSettings snapshot = get(world);
+        return snapshot.isWorldEnabled() && !snapshot.isEffectDisabled(effect);
     }
 
     /**
@@ -102,13 +135,8 @@ public class PerWorldSettingsService {
         Validate.notNull(world, "The world cannot be null");
         Validate.notNull(item, "The SlimefunItem cannot be null");
 
-        Set<String> items = disabledItems.computeIfAbsent(world.getUID(), id -> loadWorldFromConfig(world));
-
-        if (enabled) {
-            items.remove(item.getId());
-        } else {
-            items.add(item.getId());
-        }
+        get(world);
+        settings.computeIfPresent(world.getUID(), (id, current) -> current.withItemDisabled(item.getId(), !enabled));
     }
 
     /**
@@ -121,13 +149,9 @@ public class PerWorldSettingsService {
      */
     public void setEnabled(@Nonnull World world, boolean enabled) {
         Validate.notNull(world, "null is not a valid World");
-        load(world);
 
-        if (enabled) {
-            disabledWorlds.remove(world.getUID());
-        } else {
-            disabledWorlds.add(world.getUID());
-        }
+        get(world);
+        settings.computeIfPresent(world.getUID(), (id, current) -> current.withWorldEnabled(enabled));
     }
 
     /**
@@ -140,9 +164,7 @@ public class PerWorldSettingsService {
      */
     public boolean isWorldEnabled(@Nonnull World world) {
         Validate.notNull(world, "null is not a valid World");
-        load(world);
-
-        return !disabledWorlds.contains(world.getUID());
+        return get(world).isWorldEnabled();
     }
 
     /**
@@ -158,7 +180,9 @@ public class PerWorldSettingsService {
     public boolean isAddonEnabled(@Nonnull World world, @Nonnull SlimefunAddon addon) {
         Validate.notNull(world, "World cannot be null");
         Validate.notNull(addon, "Addon cannot be null");
-        return isWorldEnabled(world) && disabledAddons.getOrDefault(addon, Collections.emptySet()).contains(world.getName());
+
+        WorldSettings snapshot = get(world);
+        return snapshot.isWorldEnabled() && !snapshot.isAddonDisabled(addon.getName());
     }
 
     /**
@@ -171,14 +195,29 @@ public class PerWorldSettingsService {
      */
     public void save(@Nonnull World world) {
         Validate.notNull(world, "Cannot save a World that does not exist");
-        Set<String> items = disabledItems.computeIfAbsent(world.getUID(), id -> loadWorldFromConfig(world));
+        WorldSettings snapshot = get(world);
 
         Config config = getConfig(world);
+        Set<String> ids = snapshot.getDisabledItemIds();
 
-        for (SlimefunItem item : Slimefun.getRegistry().getEnabledSlimefunItems()) {
+        config.setValue("enabled", snapshot.isWorldEnabled());
+        config.setValue("disabled-items", new ArrayList<>(new TreeSet<>(ids)));
+
+        // Legacy lines that are already present are kept and brought in line with the current state
+        for (SlimefunItem item : Slimefun.getRegistry().getAllSlimefunItems()) {
             if (item != null) {
                 String addon = item.getAddon().getName().toLowerCase(Locale.ROOT);
-                config.setValue(addon + '.' + item.getId(), !items.contains(item.getId()));
+                String path = addon + '.' + item.getId();
+
+                if (config.getConfiguration().contains(path)) {
+                    config.setValue(path, !ids.contains(item.getId()));
+                }
+
+                String addonPath = addon + ".enabled";
+
+                if (config.getConfiguration().contains(addonPath)) {
+                    config.setValue(addonPath, !snapshot.isAddonDisabled(addon));
+                }
             }
         }
 
@@ -186,57 +225,36 @@ public class PerWorldSettingsService {
     }
 
     @Nonnull
-    private Set<String> loadWorldFromConfig(@Nonnull World world) {
-        Validate.notNull(world, "Cannot load a World that does not exist");
-
-        String name = world.getName();
-        Optional<Set<String>> optional = disabledItems.get(world.getUID());
-
-        if (optional.isPresent()) {
-            return optional.get();
-        } else {
-            Set<String> items = new LinkedHashSet<>();
-            Config config = getConfig(world);
-
-            config.getConfiguration().options().header("This file is used to disable certain items in a particular world.\nYou can set any item to 'false' to disable it in the world '" + name + "'.\nYou can also disable an entire addon from Slimefun by setting the respective\nvalue of 'enabled' for that Addon.\n\nItems which are disabled in this world will not show up in the Slimefun Guide.\nYou won't be able to use these items either. Using them will result in a warning message.");
-            config.getConfiguration().options().copyHeader(true);
-            config.setDefaultValue("enabled", true);
-
-            if (config.getBoolean("enabled")) {
-                loadItemsFromWorldConfig(name, config, items);
-
-                // We don't actually wanna write to disk during a Unit test
-                if (Slimefun.getMinecraftVersion() != MinecraftVersion.UNIT_TEST) {
-                    config.save();
-                }
-            } else {
-                disabledWorlds.add(world.getUID());
-            }
-
-            return items;
-        }
+    private WorldSettings get(@Nonnull World world) {
+        return settings.computeIfAbsent(world.getUID(), id -> readFromFile(world));
     }
 
-    private void loadItemsFromWorldConfig(@Nonnull String worldName, @Nonnull Config config, @Nonnull Set<String> items) {
-        for (SlimefunItem item : Slimefun.getRegistry().getEnabledSlimefunItems()) {
-            if (item != null) {
-                String addon = item.getAddon().getName().toLowerCase(Locale.ROOT);
-                config.setDefaultValue(addon + ".enabled", true);
-                config.setDefaultValue(addon + '.' + item.getId(), true);
+    @Nonnull
+    private WorldSettings readFromFile(@Nonnull World world) {
+        Config config = getConfig(world);
+        boolean isNew = !getFile(world).exists();
+        boolean missingKey = !config.contains("enabled");
 
-                // Whether the entire addon has been disabled
-                boolean isAddonDisabled = config.getBoolean(addon + ".enabled");
-
-                if (isAddonDisabled) {
-                    Set<String> blacklist = disabledAddons.computeIfAbsent(plugin, key -> new HashSet<>());
-                    blacklist.add(worldName);
-                }
-
-                if (!isAddonDisabled || !config.getBoolean(addon + '.' + item.getId())) {
-                    items.add(item.getId());
-                }
-            }
+        for (String key : LIST_KEYS) {
+            missingKey |= !config.contains(key);
         }
+
+        config.getConfiguration().options().header("This file is used to disable things in the world '" + world.getName() + "'.\n\nenabled: set to false to switch Slimefun off completely in this world.\ndisabled-items: Slimefun item IDs that are disabled here, e.g. [JETPACK, NUCLEAR_REACTOR]\ndisabled-addons: addon names whose items are all disabled here, e.g. [ExoticGarden]\ndisabled-effects: any of RADIATION, ARMOR_EFFECTS, TALISMANS, CONSUMABLE_EFFECTS\n\nDisabled items are hidden from the Slimefun Guide, cannot be used or placed,\nand placed machines of these items are paused. Use '/sf worlds reload' to apply changes.");
+        config.getConfiguration().options().copyHeader(true);
+
+        WorldSettings result = WorldSettings.fromConfig(config, world.getName(), Slimefun.getRegistry().getAllSlimefunItems(), plugin.getLogger());
+
+        // We don't actually wanna write to disk during a Unit test
+        if ((isNew || missingKey) && (forceSaveOnLoad || Slimefun.getMinecraftVersion() != MinecraftVersion.UNIT_TEST)) {
+            config.save();
+        }
+
+        return result;
+    }
+
+    @Nonnull
+    File getFile(@Nonnull World world) {
+        return new File(plugin.getDataFolder(), "world-settings/" + world.getName() + ".yml");
     }
 
     /**
@@ -250,7 +268,7 @@ public class PerWorldSettingsService {
     @Nonnull
     private Config getConfig(@Nonnull World world) {
         Validate.notNull(world, "World cannot be null");
-        return new Config(plugin, "world-settings/" + world.getName() + ".yml");
+        return new Config(getFile(world));
     }
 
 }

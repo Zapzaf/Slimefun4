@@ -178,6 +178,51 @@ class TestWorldSettings {
     }
 
     @Test
+    void enabledAcceptsBooleanAndStrings() throws Exception {
+        Assertions.assertFalse(parse(config("enabled: \"FALSE\"\n"), "w").isWorldEnabled());
+        Assertions.assertTrue(parse(config("enabled: \"True\"\n"), "w").isWorldEnabled());
+    }
+
+    @Test
+    void invalidEnabledWarnsAndKeepsWorldEnabled() throws Exception {
+        Config config = config("enabled: maybe-not\n");
+        Logger logger = Logger.getLogger("TestWorldSettings-enabled");
+        WorldSettings[] result = new WorldSettings[1];
+
+        List<LogRecord> records = capture(logger, () -> result[0] = WorldSettings.fromConfig(config, "moon", Slimefun.getRegistry().getAllSlimefunItems(), logger));
+
+        Assertions.assertTrue(result[0].isWorldEnabled());
+        Assertions.assertEquals(1, records.size());
+        Assertions.assertEquals(Level.WARNING, records.get(0).getLevel());
+        Assertions.assertTrue(records.get(0).getMessage().contains("moon"));
+    }
+
+    @Test
+    void scalarInsteadOfListWarnsAndIsEmpty() throws Exception {
+        Config config = config("disabled-items: JETPACK\ndisabled-addons:\n  a: b\n");
+        Logger logger = Logger.getLogger("TestWorldSettings-scalar");
+        WorldSettings[] result = new WorldSettings[1];
+
+        List<LogRecord> records = capture(logger, () -> result[0] = WorldSettings.fromConfig(config, "moon", Slimefun.getRegistry().getAllSlimefunItems(), logger));
+
+        Assertions.assertEquals(2, records.size());
+        Assertions.assertTrue(records.get(0).getMessage().contains("disabled-items") && records.get(0).getMessage().contains("moon"));
+        Assertions.assertTrue(records.get(1).getMessage().contains("disabled-addons") && records.get(1).getMessage().contains("moon"));
+        Assertions.assertTrue(result[0].getDisabledItemIds().isEmpty());
+        Assertions.assertFalse(result[0].isAddonDisabled("a"));
+    }
+
+    @Test
+    void duplicateUnknownNamesWarnOnce() throws Exception {
+        Config config = config("disabled-items: [NOPE, nope, ' Nope ']\n");
+        Logger logger = Logger.getLogger("TestWorldSettings-dupes");
+
+        List<LogRecord> records = capture(logger, () -> WorldSettings.fromConfig(config, "moon", Slimefun.getRegistry().getAllSlimefunItems(), logger));
+
+        Assertions.assertEquals(1, records.size());
+    }
+
+    @Test
     void effectParseIsCaseInsensitive() {
         Assertions.assertEquals(SlimefunEffect.TALISMANS, SlimefunEffect.parse(" talismans ").orElseThrow());
         Assertions.assertTrue(SlimefunEffect.parse("lasers").isEmpty());

@@ -1,0 +1,193 @@
+package io.github.thebusybiscuit.slimefun4.core.services;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.inventory.ItemStack;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import be.seeseemelk.mockbukkit.MockBukkit;
+import be.seeseemelk.mockbukkit.ServerMock;
+import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import io.github.thebusybiscuit.slimefun4.api.worlds.SlimefunEffect;
+import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.thebusybiscuit.slimefun4.test.TestUtilities;
+
+class TestPerWorldSettingsService {
+
+    private static ServerMock server;
+    private static Slimefun plugin;
+    private static SlimefunItem item;
+    private static World worldA;
+    private static World worldB;
+
+    private PerWorldSettingsService service;
+
+    @BeforeAll
+    static void load() {
+        server = MockBukkit.mock();
+        plugin = MockBukkit.load(Slimefun.class);
+
+        item = TestUtilities.mockSlimefunItem(plugin, "PWS_TEST_ITEM", new ItemStack(Material.BOOK));
+        item.register(plugin);
+
+        worldA = server.addSimpleWorld("world_a");
+        worldB = server.addSimpleWorld("world_b");
+    }
+
+    @AfterAll
+    static void unload() {
+        MockBukkit.unmock();
+    }
+
+    @BeforeEach
+    void setUp() {
+        service = new PerWorldSettingsService(plugin);
+        service.getFile(worldA).delete();
+        service.getFile(worldB).delete();
+    }
+
+    private void write(World world, String yaml) throws Exception {
+        File file = service.getFile(world);
+        file.getParentFile().mkdirs();
+        Files.writeString(file.toPath(), yaml);
+    }
+
+    @Test
+    void isEffectEnabledFollowsList() throws Exception {
+        write(worldA, "disabled-effects: [ARMOR_EFFECTS]\n");
+
+        Assertions.assertFalse(service.isEffectEnabled(worldA, SlimefunEffect.ARMOR_EFFECTS));
+        Assertions.assertTrue(service.isEffectEnabled(worldA, SlimefunEffect.RADIATION));
+        Assertions.assertTrue(service.isEffectEnabled(worldB, SlimefunEffect.ARMOR_EFFECTS));
+
+        write(worldB, "enabled: false\n");
+        service.reload();
+        Assertions.assertFalse(service.isEffectEnabled(worldB, SlimefunEffect.RADIATION));
+    }
+
+    @Test
+    void isAddonEnabledIsFixed() throws Exception {
+        Assertions.assertTrue(service.isAddonEnabled(worldB, plugin));
+
+        write(worldA, "disabled-addons: [slimefun]\n");
+        Assertions.assertFalse(service.isAddonEnabled(worldA, plugin));
+        Assertions.assertFalse(service.isEnabled(worldA, item));
+        Assertions.assertTrue(service.isEnabled(worldB, item));
+    }
+
+    @Test
+    void setEnabledThenSaveRoundTrips() {
+        service.setEnabled(worldA, item, false);
+        Assertions.assertFalse(service.isEnabled(worldA, item));
+        service.save(worldA);
+
+        Assertions.assertTrue(service.reload() >= 2);
+        Assertions.assertFalse(service.isEnabled(worldA, item));
+        Assertions.assertTrue(service.isEnabled(worldB, item));
+
+        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(service.getFile(worldA));
+        Assertions.assertTrue(yaml.getStringList("disabled-items").contains("PWS_TEST_ITEM"));
+        Assertions.assertTrue(yaml.getBoolean("enabled"));
+    }
+
+    @Test
+    void reloadPicksUpFileEdits() throws Exception {
+        service.load(worldA);
+        service.load(worldB);
+        Assertions.assertTrue(service.isEnabled(worldA, item));
+
+        write(worldA, "disabled-items: [PWS_TEST_ITEM]\n");
+        Assertions.assertTrue(service.reload() >= 2);
+
+        Assertions.assertFalse(service.isEnabled(worldA, item));
+        Assertions.assertTrue(service.isEnabled(worldB, item));
+    }
+
+    @Test
+    void reloadSwapsSnapshotAtomically() throws Exception {
+        write(worldA, "disabled-items: [PWS_TEST_ITEM]\ndisabled-effects: [TALISMANS]\n");
+        service.reload();
+
+        AtomicBoolean running = new AtomicBoolean(true);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+
+        Thread reader = new Thread(() -> {
+            try {
+                while (running.get()) {
+                    // The file never changes, so old and new snapshot give the same answers
+                    if (service.isEnabled(worldA, item) || service.isEffectEnabled(worldA, SlimefunEffect.TALISMANS)) {
+                        throw new AssertionError("Saw a half-built snapshot");
+                    }
+                    if (!service.isEnabled(worldB, item)) {
+                        throw new AssertionError("Saw a wrong snapshot for world_b");
+                    }
+                }
+            } catch (Throwable x) {
+                failure.set(x);
+            }
+        });
+        reader.start();
+
+        try {
+            for (int i = 0; i < 50; i++) {
+                service.reload();
+            }
+        } finally {
+            running.set(false);
+            reader.join(10_000);
+        }
+
+        Assertions.assertNull(failure.get());
+    }
+
+    @Test
+    void newWorldFileHasOnlyListKeys() {
+        World fresh = server.addSimpleWorld("world_fresh");
+        service.getFile(fresh).delete();
+        service.forceSaveOnLoad = true;
+
+        service.load(fresh);
+
+        File file = service.getFile(fresh);
+        Assertions.assertTrue(file.exists());
+        Set<String> keys = YamlConfiguration.loadConfiguration(file).getKeys(false);
+        Assertions.assertEquals(new HashSet<>(Arrays.asList("enabled", "disabled-items", "disabled-addons", "disabled-effects")), keys);
+        Assertions.assertTrue(service.isEnabled(fresh, item));
+        Assertions.assertTrue(service.isEffectEnabled(fresh, SlimefunEffect.RADIATION));
+    }
+
+    @Test
+    void legacyLinesSurviveLoadAndSave() throws Exception {
+        write(worldA, "slimefun:\n  PWS_TEST_ITEM: true\n  enabled: true\n");
+        service.load(worldA);
+        Assertions.assertTrue(service.isEnabled(worldA, item));
+
+        service.save(worldA);
+
+        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(service.getFile(worldA));
+        Assertions.assertTrue(yaml.contains("slimefun.PWS_TEST_ITEM"));
+        Assertions.assertTrue(yaml.getBoolean("slimefun.PWS_TEST_ITEM"));
+        Assertions.assertTrue(yaml.contains("slimefun.enabled"));
+
+        service.setEnabled(worldA, item, false);
+        service.save(worldA);
+        yaml = YamlConfiguration.loadConfiguration(service.getFile(worldA));
+        Assertions.assertFalse(yaml.getBoolean("slimefun.PWS_TEST_ITEM"));
+        List<String> disabled = yaml.getStringList("disabled-items");
+        Assertions.assertTrue(disabled.contains("PWS_TEST_ITEM"));
+    }
+}

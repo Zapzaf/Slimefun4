@@ -5,6 +5,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -52,7 +53,9 @@ public final class WorldSettings {
         config.setDefaultValue("disabled-addons", Collections.emptyList());
         config.setDefaultValue("disabled-effects", Collections.emptyList());
 
-        boolean enabled = config.getBoolean("enabled");
+        String prefix = "world-settings/" + worldName + ".yml: ";
+        boolean enabled = parseEnabled(config.getConfiguration().get("enabled"), prefix, logger);
+        Set<String> warned = new HashSet<>();
 
         Set<String> knownIds = new HashSet<>();
         Set<String> knownAddons = new HashSet<>();
@@ -67,33 +70,33 @@ public final class WorldSettings {
             }
         }
 
-        for (String raw : config.getStringList("disabled-items")) {
+        for (String raw : readList(config, "disabled-items", prefix, logger)) {
             String id = raw.trim().toUpperCase(Locale.ROOT);
 
             if (knownIds.contains(id)) {
                 itemIds.add(id);
             } else {
-                logger.log(Level.WARNING, "world-settings/" + worldName + ".yml: unknown item ID in disabled-items: " + raw);
+                warnUnknown(warned, "item ID", "disabled-items", id, raw, prefix, logger);
             }
         }
 
-        for (String raw : config.getStringList("disabled-addons")) {
+        for (String raw : readList(config, "disabled-addons", prefix, logger)) {
             String addon = raw.trim().toLowerCase(Locale.ROOT);
 
             if (knownAddons.contains(addon)) {
                 addons.add(addon);
             } else {
-                logger.log(Level.WARNING, "world-settings/" + worldName + ".yml: unknown addon in disabled-addons: " + raw);
+                warnUnknown(warned, "addon", "disabled-addons", addon, raw, prefix, logger);
             }
         }
 
-        for (String raw : config.getStringList("disabled-effects")) {
+        for (String raw : readList(config, "disabled-effects", prefix, logger)) {
             Optional<SlimefunEffect> effect = SlimefunEffect.parse(raw);
 
             if (effect.isPresent()) {
                 effects.add(effect.get());
             } else {
-                logger.log(Level.WARNING, "world-settings/" + worldName + ".yml: unknown effect in disabled-effects: " + raw);
+                warnUnknown(warned, "effect", "disabled-effects", raw.trim().toUpperCase(Locale.ROOT), raw, prefix, logger);
             }
         }
 
@@ -113,6 +116,73 @@ public final class WorldSettings {
         }
 
         return new WorldSettings(enabled, itemIds, addons, effects);
+    }
+
+    private static boolean parseEnabled(Object raw, String prefix, Logger logger) {
+        if (raw instanceof Boolean) {
+            return (Boolean) raw;
+        }
+
+        if (raw instanceof String) {
+            String value = ((String) raw).trim();
+
+            if (value.equalsIgnoreCase("true")) {
+                return true;
+            } else if (value.equalsIgnoreCase("false")) {
+                return false;
+            }
+        }
+
+        // Never silently disable a world because of a typo
+        logger.log(Level.WARNING, prefix + "invalid value for 'enabled' (" + raw + "), expected true or false. The world stays enabled.");
+        return true;
+    }
+
+    private static List<String> readList(Config config, String key, String prefix, Logger logger) {
+        Object raw = config.getConfiguration().get(key);
+
+        if (raw != null && !(raw instanceof List)) {
+            logger.log(Level.WARNING, prefix + "'" + key + "' must be a list, e.g. [A, B]. It is ignored.");
+            return Collections.emptyList();
+        }
+
+        return config.getStringList(key);
+    }
+
+    private static void warnUnknown(Set<String> warned, String kind, String key, String normalized, String raw, String prefix, Logger logger) {
+        if (warned.add(key + ':' + normalized)) {
+            logger.log(Level.WARNING, prefix + "unknown " + kind + " in " + key + ": " + raw);
+        }
+    }
+
+    /**
+     * Returns a copy of this snapshot in which the given item is (not) disabled.
+     */
+    @Nonnull
+    public WorldSettings withItemDisabled(@Nonnull String itemId, boolean disabled) {
+        Set<String> ids = new LinkedHashSet<>(disabledItemIds);
+
+        if (disabled) {
+            ids.add(itemId);
+        } else {
+            ids.remove(itemId);
+        }
+
+        return new WorldSettings(worldEnabled, ids, new LinkedHashSet<>(disabledAddons), copyEffects());
+    }
+
+    /**
+     * Returns a copy of this snapshot with the given world state.
+     */
+    @Nonnull
+    public WorldSettings withWorldEnabled(boolean enabled) {
+        return new WorldSettings(enabled, new LinkedHashSet<>(disabledItemIds), new LinkedHashSet<>(disabledAddons), copyEffects());
+    }
+
+    private Set<SlimefunEffect> copyEffects() {
+        Set<SlimefunEffect> copy = EnumSet.noneOf(SlimefunEffect.class);
+        copy.addAll(disabledEffects);
+        return copy;
     }
 
     public boolean isWorldEnabled() {
