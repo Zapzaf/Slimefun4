@@ -77,6 +77,9 @@ class TestWorldsCommand {
 
     @Test
     void reloadReportsWorldCount() throws Exception {
+        new File(new File(plugin.getDataFolder(), "world-settings"), world.getName() + ".yml").delete();
+        Slimefun.getWorldSettingsService().reload();
+        Assertions.assertTrue(Slimefun.getWorldSettingsService().isEnabled(world, item));
         disableItemInFile();
 
         PlayerMock player = server.addPlayer();
@@ -86,8 +89,8 @@ class TestWorldsCommand {
         String output = drain(player);
         // The "%worlds%" message is not sent in unit tests (see SlimefunLocalization), so check the effect and the count
         Assertions.assertFalse(output.contains("/sf help"), output);
-        Assertions.assertEquals(server.getWorlds().size(), Slimefun.getWorldSettingsService().reload());
         Assertions.assertFalse(Slimefun.getWorldSettingsService().isEnabled(world, item));
+        Assertions.assertEquals(server.getWorlds().size(), Slimefun.getWorldSettingsService().reload());
     }
 
     @Test

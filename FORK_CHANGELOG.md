@@ -52,7 +52,7 @@ The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork le
     Cooler's auto-feeding. Food keeps its vanilla food value
 * Paused machines: a placed machine or generator of an item that is disabled in its world does not tick. Its block
   data, energy and inventory are not changed or deleted. When the item is enabled again, the machine continues where
-  it stopped
+  it stopped. Machines of an item that is disabled globally (in `Items.yml`) now pause the same way
 * Fixed disabling a whole addon: `disabled-addons` (or the old `<addon>.enabled: false` line) now disables every item
   of that addon in that world. Before, this switch did not work for addons
 * New command `/sf worlds reload` (permission `slimefun.command.worlds`, default op): re-reads all world files
