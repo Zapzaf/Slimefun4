@@ -26,10 +26,6 @@ public class SlimefunArmorTask extends AbstractArmorTask {
     @Override
     @ParametersAreNonnullByDefault
     protected void onPlayerTick(Player p, PlayerProfile profile) {
-        if (!Slimefun.getWorldSettingsService().isEffectEnabled(p.getWorld(), SlimefunEffect.ARMOR_EFFECTS)) {
-            return;
-        }
-
         ItemStack[] armor = p.getInventory().getArmorContents();
         updateAndHandleArmor(p, armor, profile.getArmor());
     }
@@ -55,7 +51,8 @@ public class SlimefunArmorTask extends AbstractArmorTask {
                 Slimefun.runSync(() -> {
                     SlimefunArmorPiece sfArmorPiece = armorPiece.getItem().get();
 
-                    if (sfArmorPiece.canUse(p, true)) {
+                    // Checked per piece, so armor in whitelist-items of worlds.yml keeps its effects where Slimefun is off
+                    if (Slimefun.getWorldSettingsService().isEffectEnabled(p.getWorld(), SlimefunEffect.ARMOR_EFFECTS, sfArmorPiece) && sfArmorPiece.canUse(p, true)) {
                         onArmorPieceTick(p, sfArmorPiece, item);
                     }
                 });

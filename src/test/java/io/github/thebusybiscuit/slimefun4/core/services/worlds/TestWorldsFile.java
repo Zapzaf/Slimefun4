@@ -132,4 +132,42 @@ class TestWorldsFile {
         Assertions.assertTrue(WorldsFile.allowAll().allows("anything"));
         Assertions.assertEquals(WorldsFile.Mode.ALL, WorldsFile.allowAll().getMode());
     }
+
+    @Test
+    void defaultContentWhitelistsFoodAndMedicalItems() throws Exception {
+        WorldsFile worlds = load(WorldsFile.DEFAULT_CONTENT);
+
+        for (String id : new String[] { "BANDAGE", "SPLINT", "MEDICINE", "VITAMINS", "RAG", "BEEF_JERKY", "APPLE_JUICE", "GOLDEN_APPLE_JUICE", "COOLER" }) {
+            Assertions.assertTrue(worlds.isItemWhitelisted(id), id);
+        }
+
+        Assertions.assertFalse(worlds.isItemWhitelisted("WIND_STAFF"));
+    }
+
+    @Test
+    void whitelistItemsIgnoreCaseAndStayEmptyWhenMissing() throws Exception {
+        WorldsFile worlds = load("whitelist:\n  enable: true\n  worlds: [world]\nwhitelist-items:\n  - bandage\n  - ' Splint '\n");
+
+        Assertions.assertTrue(worlds.isItemWhitelisted("BANDAGE"));
+        Assertions.assertTrue(worlds.isItemWhitelisted("SPLINT"));
+        Assertions.assertFalse(worlds.isItemWhitelisted("MEDICINE"));
+
+        WorldsFile none = load("whitelist:\n  enable: true\n  worlds: [world]\n");
+        Assertions.assertFalse(none.isItemWhitelisted("BANDAGE"));
+        Assertions.assertFalse(WorldsFile.allowAll().isItemWhitelisted("BANDAGE"));
+    }
+
+    @Test
+    void whitelistItemsMustBeAList() throws Exception {
+        WorldsFile worlds = load("whitelist:\n  enable: true\n  worlds: [world]\nwhitelist-items: BANDAGE\n");
+
+        Assertions.assertFalse(worlds.isItemWhitelisted("BANDAGE"));
+        Assertions.assertEquals(1, warnings());
+    }
+
+    @Test
+    void whitelistItemsAreReadEvenIfBothModesAreOff() throws Exception {
+        WorldsFile worlds = load("whitelist:\n  enable: false\nwhitelist-items: [BANDAGE]\n");
+        Assertions.assertTrue(worlds.isItemWhitelisted("BANDAGE"));
+    }
 }

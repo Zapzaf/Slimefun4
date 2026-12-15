@@ -31,7 +31,7 @@ public class Splint extends SimpleSlimefunItem<ItemUseHandler> {
         return e -> {
             Player p = e.getPlayer();
 
-            if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+            if (!ConsumableEffects.areConsumableEffectsEnabled(p, this)) {
                 return;
             }
 

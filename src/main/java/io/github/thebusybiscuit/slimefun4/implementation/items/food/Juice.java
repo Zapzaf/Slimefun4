@@ -64,7 +64,7 @@ public class Juice extends SimpleSlimefunItem<ItemConsumptionHandler> {
              * Fix for Saturation on potions is no longer working,
              * Minecraft has been broken when it comes to Saturation potions for a long time
              */
-            if (ConsumableEffects.areConsumableEffectsEnabled(p)) {
+            if (ConsumableEffects.areConsumableEffectsEnabled(p, this)) {
                 for (PotionEffect effect : effects) {
                     if (effect.getType() == PotionEffectType.SATURATION || effect.getType() == PotionEffectType.ABSORPTION) {
                         p.addPotionEffect(effect);

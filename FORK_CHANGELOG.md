@@ -28,7 +28,7 @@ The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork le
 
 #### Changes
 * New file `plugins/Slimefun/world-settings/worlds.yml` decides in which worlds Slimefun works at all. It is created
-  on the first start of this version with this content:
+  on the first start of this version with this content, plus the `whitelist-items` list described below:
 
   ```yaml
   whitelist:
@@ -49,6 +49,17 @@ The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork le
   * Both off: Slimefun works in every world
   * World names are not case-sensitive. `/sf worlds reload` re-reads this file too. The console shows the active mode
     and its worlds on startup and after a reload
+* New `whitelist-items` list in `worlds.yml`: Slimefun item IDs that keep working, including their effects and
+  abilities, in worlds where Slimefun is off, e.g. dungeon instance worlds such as `worlddungeon_1`,
+  `worlddungeon_2`, ... that are not on the whitelist. The new file lists Slimefun's food and medical items:
+  `BEEF_JERKY`, `MONSTER_JERKY`, `DIET_COOKIE`, `FORTUNE_COOKIE`, all juices, `COOLER`, `RAG`, `BANDAGE`, `SPLINT`,
+  `MEDICINE` and `VITAMINS`
+  * Whitelisted items can be used and placed, keep their food and medical effects (including the Cooler's
+    auto-feeding), talismans trigger, and armor keeps its potion effects. All other Slimefun items stay off there
+  * A world's own `disabled-items`, `disabled-addons` and `disabled-effects` still apply to whitelisted items
+  * Item IDs are not case-sensitive. Unknown IDs are reported once in the console on startup and after
+    `/sf worlds reload`. Vanilla item names (e.g. `COOKED_BEEF`, `GOLDEN_APPLE`) are accepted without a warning, but
+    have no effect: Slimefun never blocks vanilla items, so they always work
 * **Upgrade note:** with the default file, every world other than `world`, `world_nether` and `world_end` loses
   Slimefun on the first start. Edit `worlds.yml` and run `/sf worlds reload` if you have other worlds
 * In a world where Slimefun is off: Slimefun items, tools (e.g. the Wind Staff), the guide and all effects do not work,
@@ -73,8 +84,8 @@ The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork le
   allowed in that world
 
 #### Tests
-* `TestWorldsFile`, plus new cases in `TestPerWorldSettingsService`, `TestWorldSettings`, `TestSoulboundItem` and
-  `TestSoulboundListener`
+* `TestWorldsFile`, plus new cases in `TestPerWorldSettingsService`, `TestWorldSettings`, `TestWorldConsumableToggles`,
+  `TestSoulboundItem` and `TestSoulboundListener`
 
 ## v4.9-fork.12 (13 Dec 2026)
 

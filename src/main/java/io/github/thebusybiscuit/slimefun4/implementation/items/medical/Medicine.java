@@ -21,7 +21,7 @@ public class Medicine extends MedicalSupply<ItemConsumptionHandler> {
     @Override
     public ItemConsumptionHandler getItemHandler() {
         return (e, p, item) -> {
-            if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+            if (!ConsumableEffects.areConsumableEffectsEnabled(p, this)) {
                 return;
             }
 

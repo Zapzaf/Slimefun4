@@ -36,7 +36,7 @@ public class MeatJerky extends SimpleSlimefunItem<ItemConsumptionHandler> {
     @Override
     public ItemConsumptionHandler getItemHandler() {
         return (e, p, item) -> {
-            if (ConsumableEffects.areConsumableEffectsEnabled(p)) {
+            if (ConsumableEffects.areConsumableEffectsEnabled(p, this)) {
                 p.setSaturation(p.getSaturation() + saturation.getValue());
             }
         };

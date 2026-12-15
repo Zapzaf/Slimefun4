@@ -46,20 +46,46 @@ public final class WorldsFile {
           enable: false
           worlds:
             - disabled_world
+
+        # Slimefun item IDs that keep working, including their effects and abilities,
+        # in worlds where Slimefun is off (e.g. dungeon instances). A world's own
+        # disabled-items, disabled-addons and disabled-effects still apply to them.
+        # Vanilla items (e.g. COOKED_BEEF, GOLDEN_APPLE) are never blocked by Slimefun,
+        # so they don't need to be listed here.
+        whitelist-items:
+          - BEEF_JERKY
+          - MONSTER_JERKY
+          - DIET_COOKIE
+          - FORTUNE_COOKIE
+          - APPLE_JUICE
+          - CARROT_JUICE
+          - MELON_JUICE
+          - PUMPKIN_JUICE
+          - SWEET_BERRY_JUICE
+          - GLOW_BERRY_JUICE
+          - GOLDEN_APPLE_JUICE
+          - COOLER
+          - RAG
+          - BANDAGE
+          - SPLINT
+          - MEDICINE
+          - VITAMINS
         """;
 
     public enum Mode {
         ALL, WHITELIST, BLACKLIST
     }
 
-    private static final WorldsFile ALLOW_ALL = new WorldsFile(Mode.ALL, Collections.emptySet());
+    private static final WorldsFile ALLOW_ALL = new WorldsFile(Mode.ALL, Collections.emptySet(), Collections.emptySet());
 
     private final Mode mode;
     private final Set<String> worlds;
+    private final Set<String> whitelistedItems;
 
-    private WorldsFile(@Nonnull Mode mode, @Nonnull Set<String> worlds) {
+    private WorldsFile(@Nonnull Mode mode, @Nonnull Set<String> worlds, @Nonnull Set<String> whitelistedItems) {
         this.mode = mode;
         this.worlds = Collections.unmodifiableSet(worlds);
+        this.whitelistedItems = Collections.unmodifiableSet(whitelistedItems);
     }
 
     @Nonnull
@@ -82,6 +108,7 @@ public final class WorldsFile {
             return ALLOW_ALL;
         }
 
+        Set<String> items = readItems(yaml, logger);
         boolean whitelist = readEnable(yaml, "whitelist", logger);
         boolean blacklist = readEnable(yaml, "blacklist", logger);
 
@@ -96,11 +123,11 @@ public final class WorldsFile {
                 logger.log(Level.WARNING, "world-settings/worlds.yml: the whitelist is enabled but lists no worlds, so Slimefun is off in every world.");
             }
 
-            return new WorldsFile(Mode.WHITELIST, names);
+            return new WorldsFile(Mode.WHITELIST, names, items);
         } else if (blacklist) {
-            return new WorldsFile(Mode.BLACKLIST, readWorlds(yaml, "blacklist"));
+            return new WorldsFile(Mode.BLACKLIST, readWorlds(yaml, "blacklist"), items);
         } else {
-            return ALLOW_ALL;
+            return new WorldsFile(Mode.ALL, Collections.emptySet(), items);
         }
     }
 
@@ -121,6 +148,26 @@ public final class WorldsFile {
 
         logger.log(Level.WARNING, "world-settings/worlds.yml: invalid value for '" + section + ".enable' (" + raw + "), expected true or false. The " + section + " is treated as off.");
         return false;
+    }
+
+    private static Set<String> readItems(YamlConfiguration yaml, Logger logger) {
+        Object raw = yaml.get("whitelist-items");
+        Set<String> ids = new LinkedHashSet<>();
+
+        if (raw == null) {
+            return ids;
+        } else if (!(raw instanceof List)) {
+            logger.log(Level.WARNING, "world-settings/worlds.yml: 'whitelist-items' must be a list, e.g. [BANDAGE, SPLINT]. It is ignored.");
+            return ids;
+        }
+
+        for (String id : yaml.getStringList("whitelist-items")) {
+            if (id != null && !id.isBlank()) {
+                ids.add(id.trim().toUpperCase(Locale.ROOT));
+            }
+        }
+
+        return ids;
     }
 
     private static Set<String> readWorlds(YamlConfiguration yaml, String section) {
@@ -150,6 +197,18 @@ public final class WorldsFile {
             case BLACKLIST -> !worlds.contains(worldName.toLowerCase(Locale.ROOT));
             default -> true;
         };
+    }
+
+    /**
+     * @return Whether the Slimefun item with this ID keeps working in worlds where Slimefun is off
+     */
+    public boolean isItemWhitelisted(@Nonnull String itemId) {
+        return whitelistedItems.contains(itemId.toUpperCase(Locale.ROOT));
+    }
+
+    @Nonnull
+    public Set<String> getWhitelistedItems() {
+        return whitelistedItems;
     }
 
     /**

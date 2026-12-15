@@ -179,7 +179,7 @@ public class Talisman extends SlimefunItem {
             return false;
         }
 
-        if (!Slimefun.getWorldSettingsService().isEffectEnabled(p.getWorld(), SlimefunEffect.TALISMANS)) {
+        if (!Slimefun.getWorldSettingsService().isEffectEnabled(p.getWorld(), SlimefunEffect.TALISMANS, talisman)) {
             return false;
         }
 

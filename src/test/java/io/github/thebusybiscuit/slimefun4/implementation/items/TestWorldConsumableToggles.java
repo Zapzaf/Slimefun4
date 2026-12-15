@@ -61,6 +61,7 @@ class TestWorldConsumableToggles {
     private static Vitamins vitamins;
     private static Cooler cooler;
     private static CoolerListener coolerListener;
+    private static World dungeon;
 
     @BeforeAll
     static void load() throws Exception {
@@ -73,6 +74,9 @@ class TestWorldConsumableToggles {
         dir.mkdirs();
         Files.writeString(new File(dir, "world_a.yml").toPath(), "disabled-effects: [TALISMANS, CONSUMABLE_EFFECTS]\n");
         Files.writeString(new File(dir, "world_b.yml").toPath(), "enabled: true\n");
+        // worlddungeon_1 is not on the whitelist, so Slimefun is off there, except for the whitelisted items
+        dungeon = server.addSimpleWorld("worlddungeon_1");
+        Files.writeString(new File(dir, "worlds.yml").toPath(), "whitelist:\n  enable: true\n  worlds: [world_a, world_b]\nwhitelist-items: [WORLD_TEST_SPLINT, WORLD_TEST_JUICE, ANVIL_TALISMAN]\n");
         Slimefun.getWorldSettingsService().reload();
 
         ItemGroup group = new ItemGroup(new NamespacedKey(plugin, "world_consumable_test"), CustomItemStack.create(Material.SNOWBALL, "Test"));
@@ -104,6 +108,7 @@ class TestWorldConsumableToggles {
 
     @AfterAll
     static void unload() {
+        new File(plugin.getDataFolder(), "world-settings/worlds.yml").delete();
         MockBukkit.unmock();
     }
 
@@ -216,5 +221,31 @@ class TestWorldConsumableToggles {
                 Assertions.assertTrue(p.hasPotionEffect(PotionEffectType.ABSORPTION));
             }
         }
+    }
+
+    @Test
+    void whitelistedItemsWorkInDungeonWorlds() throws Exception {
+        Assertions.assertFalse(Slimefun.getWorldSettingsService().isWorldEnabled(dungeon));
+        Player p = playerIn(dungeon);
+
+        // Whitelisted: the splint heals and is used up, the juice gives its effect, the talisman triggers
+        rightClick(p, splint, splint.getItemHandler());
+        Assertions.assertEquals(2, p.getInventory().getItemInMainHand().getAmount());
+
+        ItemStack stack = juice.getItem().clone();
+        p.getInventory().setItemInMainHand(stack);
+        juice.getItemHandler().onConsume(new PlayerItemConsumeEvent(p, stack, EquipmentSlot.HAND), p, stack);
+        Assertions.assertTrue(p.hasPotionEffect(PotionEffectType.ABSORPTION));
+
+        Assertions.assertTrue(talisman.getId().equals("ANVIL_TALISMAN"));
+        Assertions.assertTrue(triggerTalisman(p));
+
+        // Not whitelisted: vitamins do nothing and are not used up
+        p.setFireTicks(100);
+        p.getInventory().setItemInMainHand(vitamins.getItem().clone().asQuantity(3));
+        PlayerInteractEvent interact = new PlayerInteractEvent(p, Action.RIGHT_CLICK_AIR, p.getInventory().getItemInMainHand(), null, BlockFace.SELF, EquipmentSlot.HAND);
+        vitamins.getItemHandler().onRightClick(new PlayerRightClickEvent(interact));
+        Assertions.assertEquals(100, p.getFireTicks());
+        Assertions.assertEquals(3, p.getInventory().getItemInMainHand().getAmount());
     }
 }

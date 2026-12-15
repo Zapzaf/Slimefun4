@@ -290,4 +290,40 @@ class TestPerWorldSettingsService {
         World worlds = server.addSimpleWorld("worlds");
         Assertions.assertNotEquals(service.getWorldsFile(), service.getFile(worlds));
     }
+
+    @Test
+    void whitelistedItemsWorkInWorldsThatAreSwitchedOff() throws Exception {
+        SlimefunItem other = TestUtilities.mockSlimefunItem(plugin, "PWS_OTHER_ITEM", new ItemStack(Material.PAPER));
+        other.register(plugin);
+
+        writeWorlds("whitelist:\n  enable: true\n  worlds: [world_a]\nwhitelist-items: [pws_test_item]\n");
+        service.reload();
+
+        // world_b is a "dungeon": Slimefun is off there, but the whitelisted item works with its effects
+        Assertions.assertFalse(service.isWorldEnabled(worldB));
+        Assertions.assertTrue(service.isEnabled(worldB, item));
+        Assertions.assertFalse(item.isDisabledIn(worldB));
+        Assertions.assertTrue(service.isEffectEnabled(worldB, SlimefunEffect.CONSUMABLE_EFFECTS, item));
+        Assertions.assertFalse(service.isEffectEnabled(worldB, SlimefunEffect.CONSUMABLE_EFFECTS));
+
+        Assertions.assertFalse(service.isEnabled(worldB, other));
+        Assertions.assertFalse(service.isEffectEnabled(worldB, SlimefunEffect.CONSUMABLE_EFFECTS, other));
+
+        // In an allowed world nothing changes
+        Assertions.assertTrue(service.isEnabled(worldA, other));
+        Assertions.assertTrue(service.isEffectEnabled(worldA, SlimefunEffect.CONSUMABLE_EFFECTS, other));
+    }
+
+    @Test
+    void perWorldListsWinOverWhitelistItems() throws Exception {
+        writeWorlds("whitelist:\n  enable: true\n  worlds: [world_a]\nwhitelist-items: [PWS_TEST_ITEM]\n");
+        write(worldB, "disabled-items: [PWS_TEST_ITEM]\n");
+        service.reload();
+        Assertions.assertFalse(service.isEnabled(worldB, item));
+
+        write(worldB, "disabled-effects: [CONSUMABLE_EFFECTS]\n");
+        service.reload();
+        Assertions.assertTrue(service.isEnabled(worldB, item));
+        Assertions.assertFalse(service.isEffectEnabled(worldB, SlimefunEffect.CONSUMABLE_EFFECTS, item));
+    }
 }

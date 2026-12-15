@@ -47,7 +47,7 @@ public class MagicSugar extends SimpleSlimefunItem<ItemUseHandler> {
 
             Player p = e.getPlayer();
 
-            if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+            if (!ConsumableEffects.areConsumableEffectsEnabled(p, this)) {
                 return;
             }
 

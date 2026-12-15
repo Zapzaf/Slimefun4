@@ -70,7 +70,7 @@ public class CoolerListener implements Listener {
             return;
         }
 
-        if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+        if (!ConsumableEffects.areConsumableEffectsEnabled(p, cooler)) {
             return;
         }
 

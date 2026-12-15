@@ -36,7 +36,7 @@ public class DietCookie extends SimpleSlimefunItem<ItemConsumptionHandler> {
     @Override
     public @Nonnull ItemConsumptionHandler getItemHandler() {
         return (e, p, item) -> {
-            if (!ConsumableEffects.areConsumableEffectsEnabled(p)) {
+            if (!ConsumableEffects.areConsumableEffectsEnabled(p, this)) {
                 return;
             }
 

@@ -16,6 +16,7 @@ import javax.annotation.Nonnull;
 
 import org.apache.commons.lang.Validate;
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
 import org.bukkit.Server;
 import org.bukkit.World;
 
@@ -61,6 +62,8 @@ public class PerWorldSettingsService {
         for (World world : worlds) {
             load(world);
         }
+
+        warnUnknownWhitelistItems(getWorldsFileSettings());
     }
 
     /**
@@ -80,7 +83,9 @@ public class PerWorldSettingsService {
      * @return The amount of reloaded {@link World Worlds}
      */
     public int reload() {
-        worldsFile = readWorldsFile();
+        WorldsFile file = readWorldsFile();
+        worldsFile = file;
+        warnUnknownWhitelistItems(file);
         int count = 0;
 
         for (World world : Bukkit.getWorlds()) {
@@ -106,7 +111,7 @@ public class PerWorldSettingsService {
         Validate.notNull(item, "The SlimefunItem cannot be null");
 
         WorldSettings snapshot = get(world);
-        return isOn(world, snapshot) && !snapshot.isItemDisabled(item);
+        return !snapshot.isItemDisabled(item) && (isOn(world, snapshot) || isWhitelisted(item));
     }
 
     /**
@@ -125,6 +130,29 @@ public class PerWorldSettingsService {
 
         WorldSettings snapshot = get(world);
         return isOn(world, snapshot) && !snapshot.isEffectDisabled(effect);
+    }
+
+    /**
+     * This checks whether the given {@link SlimefunEffect} of the given {@link SlimefunItem} works in the given
+     * {@link World}. Unlike {@link #isEffectEnabled(World, SlimefunEffect)}, items listed in {@code whitelist-items}
+     * of {@code worlds.yml} keep their effects in worlds where Slimefun is off.
+     *
+     * @param world
+     *            The {@link World} to check
+     * @param effect
+     *            The {@link SlimefunEffect} to check
+     * @param item
+     *            The {@link SlimefunItem} that causes the effect
+     *
+     * @return Whether the effect of this item works in that {@link World}
+     */
+    public boolean isEffectEnabled(@Nonnull World world, @Nonnull SlimefunEffect effect, @Nonnull SlimefunItem item) {
+        Validate.notNull(world, "The world cannot be null");
+        Validate.notNull(effect, "The effect cannot be null");
+        Validate.notNull(item, "The SlimefunItem cannot be null");
+
+        WorldSettings snapshot = get(world);
+        return !snapshot.isEffectDisabled(effect) && !snapshot.isItemDisabled(item) && (isOn(world, snapshot) || isWhitelisted(item));
     }
 
     /**
@@ -234,6 +262,19 @@ public class PerWorldSettingsService {
         }
 
         config.save();
+    }
+
+    private void warnUnknownWhitelistItems(@Nonnull WorldsFile file) {
+        for (String id : file.getWhitelistedItems()) {
+            // Vanilla item names are fine: Slimefun never blocks vanilla items
+            if (SlimefunItem.getById(id) == null && Material.matchMaterial(id) == null) {
+                plugin.getLogger().log(Level.WARNING, "world-settings/worlds.yml: unknown Slimefun item ID in whitelist-items: {0}", id);
+            }
+        }
+    }
+
+    private boolean isWhitelisted(@Nonnull SlimefunItem item) {
+        return getWorldsFileSettings().isItemWhitelisted(item.getId());
     }
 
     private boolean isOn(@Nonnull World world, @Nonnull WorldSettings snapshot) {
