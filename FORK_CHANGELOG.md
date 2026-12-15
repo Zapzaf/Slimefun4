@@ -4,6 +4,7 @@ This file lists everything this fork changes compared to the upstream
 [Slimefun4](https://github.com/Slimefun/Slimefun4) `experimental` branch (base commit `5374034c8`).
 The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork leaves untouched.
 
+- [v4.9-fork.13 (16 Dec 2026)](#v49-fork13-16-dec-2026)
 - [v4.9-fork.12 (13 Dec 2026)](#v49-fork12-13-dec-2026)
 - [v4.9-fork.11 (12 Dec 2026)](#v49-fork11-12-dec-2026)
   - [Operational notes for server admins](#operational-notes-for-server-admins)
@@ -22,6 +23,58 @@ The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork le
   - [Build and test changes](#build-and-test-changes)
   - [Known issues](#known-issues)
   - [Which jar to use](#which-jar-to-use)
+
+## v4.9-fork.13 (16 Dec 2026)
+
+#### Changes
+* New file `plugins/Slimefun/world-settings/worlds.yml` decides in which worlds Slimefun works at all. It is created
+  on the first start of this version with this content:
+
+  ```yaml
+  whitelist:
+    enable: true
+    worlds:
+      - world
+      - world_nether
+      - world_end
+
+  blacklist:
+    enable: false
+    worlds:
+      - disabled_world
+  ```
+
+  * `whitelist.enable: true`: Slimefun only works in the listed worlds. The blacklist is then ignored
+  * `blacklist.enable: true` (only used if the whitelist is off): Slimefun works in every world except the listed ones
+  * Both off: Slimefun works in every world
+  * World names are not case-sensitive. `/sf worlds reload` re-reads this file too. The console shows the active mode
+    and its worlds on startup and after a reload
+* **Upgrade note:** with the default file, every world other than `world`, `world_nether` and `world_end` loses
+  Slimefun on the first start. Edit `worlds.yml` and run `/sf worlds reload` if you have other worlds
+* In a world where Slimefun is off: Slimefun items, tools (e.g. the Wind Staff), the guide and all effects do not work,
+  and placed machines pause with their data kept. Slimefun tools still work as plain vanilla tools: vanilla
+  enchantments and item properties such as Unbreaking and Unbreakable are never affected
+* Warnings in the console:
+  * both modes are enabled (the blacklist is ignored);
+  * the whitelist is enabled but empty (Slimefun is then off everywhere);
+  * an `enable` value is not `true` or `false` (that mode is treated as off);
+  * the file can't be read (Slimefun then works in every world, so a broken file never switches it off)
+* The per-world files (`world-settings/<world>.yml`) no longer have their own `enabled` switch. New files only contain
+  `disabled-items`, `disabled-addons` and `disabled-effects`, which still apply inside the worlds that `worlds.yml`
+  allows. An existing `enabled: true` line is ignored. An existing `enabled: false` line still switches the world
+  off and logs a warning asking you to move the world to `worlds.yml`
+* The settings file of a world that is named `worlds` is now `world-settings/worlds.world.yml`, so it doesn't clash
+  with `worlds.yml`
+
+#### Fixes
+* Soulbound now works in every world. Before, soulbound items were dropped on death in a world where Slimefun or the
+  soulbound item was disabled. Now soulbound items are only dropped if the Soulbound Rune or the soulbound item is
+  disabled globally in `Items.yml`. Making a new soulbound item with the Soulbound Rune still needs the rune to be
+  allowed in that world
+
+#### Tests
+* `TestWorldsFile`, plus new cases in `TestPerWorldSettingsService`, `TestWorldSettings`, `TestSoulboundItem` and
+  `TestSoulboundListener`
 
 ## v4.9-fork.12 (13 Dec 2026)
 

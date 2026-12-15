@@ -106,16 +106,13 @@ public final class SlimefunUtils {
 
     /**
      * This method checks whether the given {@link ItemStack} is considered {@link Soulbound}.
-     * If the provided item is a {@link SlimefunItem} then this method will also check that the item
-     * is enabled in the provided {@link World}.
-     * If the provided item is {@link Soulbound} through the {@link SlimefunItems#SOULBOUND_RUNE}, then this
-     * method will also check that the {@link SlimefunItems#SOULBOUND_RUNE} is enabled in the provided {@link World}
+     * Soulbound is never affected by world settings: only disabling the {@link SlimefunItems#SOULBOUND_RUNE}
+     * or the {@link Soulbound} item globally makes it stop working.
      *
      * @param item
      *            The {@link ItemStack} to check for
      * @param world
-     *            The {@link World} to check if the {@link SlimefunItem} is enabled in if applicable.
-     *            If {@code null} then this will not do a world check.
+     *            Not used anymore, kept for compatibility. Soulbound works in every {@link World}.
      * @return Whether the given item is soulbound
      */
     public static boolean isSoulbound(@Nullable ItemStack item, @Nullable World world) {
@@ -123,18 +120,16 @@ public final class SlimefunUtils {
             ItemMeta meta = item.hasItemMeta() ? item.getItemMeta() : null;
 
             SlimefunItem rune = SlimefunItems.SOULBOUND_RUNE.getItem();
-            if (rune != null && !rune.isDisabled() && (world == null || !rune.isDisabledIn(world)) && hasSoulboundFlag(meta)) {
+            // Soulbound is never affected by world settings (worlds.yml or per-world files),
+            // only by disabling the rune or the item globally in Items.yml
+            if (rune != null && !rune.isDisabled() && hasSoulboundFlag(meta)) {
                 return true;
             }
 
             SlimefunItem sfItem = SlimefunItem.getByItem(item);
 
             if (sfItem instanceof Soulbound) {
-                if (world != null) {
-                    return !sfItem.isDisabledIn(world);
-                } else {
-                    return !sfItem.isDisabled();
-                }
+                return !sfItem.isDisabled();
             } else if (meta != null) {
                 return meta.hasLore() && meta.getLore().contains(SOULBOUND_LORE);
             }

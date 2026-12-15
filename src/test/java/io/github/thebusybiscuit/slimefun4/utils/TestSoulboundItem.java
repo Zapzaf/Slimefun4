@@ -2,6 +2,7 @@ package io.github.thebusybiscuit.slimefun4.utils;
 
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.World;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -89,10 +90,35 @@ class TestSoulboundItem {
         Assertions.assertTrue(SlimefunUtils.isSoulbound(item.getItem()));
     }
 
+    @Test
+    @DisplayName("Soulbound keeps working in worlds where Slimefun or the item is switched off")
+    void testSoulboundIgnoresWorldSettings() {
+        SlimefunItem item = new SoulboundMock("MOCK_SOULBOUND_WORLDS", new ItemGroup(new NamespacedKey(plugin, "soulbound_worlds"), CustomItemStack.create(Material.REDSTONE, "&4Worlds")));
+        item.register(plugin);
+
+        World itemOff = MockBukkit.getMock().addSimpleWorld("soulbound_item_off");
+        World worldOff = MockBukkit.getMock().addSimpleWorld("soulbound_world_off");
+        Slimefun.getWorldSettingsService().setEnabled(itemOff, item, false);
+        Slimefun.getWorldSettingsService().setEnabled(worldOff, false);
+
+        Assertions.assertTrue(item.isDisabledIn(itemOff));
+        Assertions.assertTrue(item.isDisabledIn(worldOff));
+        Assertions.assertTrue(SlimefunUtils.isSoulbound(item.getItem(), itemOff));
+        Assertions.assertTrue(SlimefunUtils.isSoulbound(item.getItem(), worldOff));
+
+        ItemStack runed = CustomItemStack.create(Material.DIAMOND_SWORD, "&cRuned");
+        SlimefunUtils.setSoulbound(runed, true);
+        Assertions.assertTrue(SlimefunUtils.isSoulbound(runed, worldOff));
+    }
+
     private class SoulboundMock extends SlimefunItem implements Soulbound {
 
         public SoulboundMock(ItemGroup itemGroup) {
-            super(itemGroup, new SlimefunItemStack("MOCK_SOULBOUND", Material.REDSTONE, "&4Almighty Redstone"), RecipeType.NULL, new ItemStack[9]);
+            this("MOCK_SOULBOUND", itemGroup);
+        }
+
+        public SoulboundMock(String id, ItemGroup itemGroup) {
+            super(itemGroup, new SlimefunItemStack(id, Material.REDSTONE, "&4Almighty Redstone"), RecipeType.NULL, new ItemStack[9]);
         }
 
     }

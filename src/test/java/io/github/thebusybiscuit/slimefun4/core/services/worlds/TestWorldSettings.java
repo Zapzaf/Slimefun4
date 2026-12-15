@@ -170,7 +170,7 @@ class TestWorldSettings {
         Config config = config("");
         parse(config, "w");
 
-        Assertions.assertTrue(config.getBoolean("enabled"));
+        Assertions.assertFalse(config.contains("enabled"));
         for (String key : new String[] { "disabled-items", "disabled-addons", "disabled-effects" }) {
             Assertions.assertTrue(config.contains(key), key);
             Assertions.assertTrue(config.getStringList(key).isEmpty(), key);
@@ -226,5 +226,18 @@ class TestWorldSettings {
     void effectParseIsCaseInsensitive() {
         Assertions.assertEquals(SlimefunEffect.TALISMANS, SlimefunEffect.parse(" talismans ").orElseThrow());
         Assertions.assertTrue(SlimefunEffect.parse("lasers").isEmpty());
+    }
+
+    @Test
+    void enabledFalseLogsHintToUseWorldsYml() throws Exception {
+        Config config = config("enabled: false\n");
+        Logger logger = Logger.getLogger("TestWorldSettings-hint");
+        WorldSettings[] result = new WorldSettings[1];
+
+        List<LogRecord> records = capture(logger, () -> result[0] = WorldSettings.fromConfig(config, "mars", Slimefun.getRegistry().getAllSlimefunItems(), logger));
+
+        Assertions.assertFalse(result[0].isWorldEnabled());
+        Assertions.assertEquals(1, records.size());
+        Assertions.assertTrue(records.get(0).getMessage().contains("worlds.yml"));
     }
 }

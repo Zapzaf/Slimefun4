@@ -23,6 +23,7 @@ import be.seeseemelk.mockbukkit.MockBukkit;
 import be.seeseemelk.mockbukkit.ServerMock;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.worlds.SlimefunEffect;
+import io.github.thebusybiscuit.slimefun4.core.services.worlds.WorldsFile;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.test.TestUtilities;
 
@@ -58,6 +59,13 @@ class TestPerWorldSettingsService {
         service = new PerWorldSettingsService(plugin);
         service.getFile(worldA).delete();
         service.getFile(worldB).delete();
+        service.getWorldsFile().delete();
+    }
+
+    private void writeWorlds(String yaml) throws Exception {
+        File file = service.getWorldsFile();
+        file.getParentFile().mkdirs();
+        Files.writeString(file.toPath(), yaml);
     }
 
     private void write(World world, String yaml) throws Exception {
@@ -101,7 +109,13 @@ class TestPerWorldSettingsService {
 
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(service.getFile(worldA));
         Assertions.assertTrue(yaml.getStringList("disabled-items").contains("PWS_TEST_ITEM"));
-        Assertions.assertTrue(yaml.getBoolean("enabled"));
+        Assertions.assertFalse(yaml.contains("enabled"));
+
+        service.setEnabled(worldA, false);
+        service.save(worldA);
+        service.reload();
+        Assertions.assertFalse(service.isWorldEnabled(worldA));
+        Assertions.assertFalse(YamlConfiguration.loadConfiguration(service.getFile(worldA)).getBoolean("enabled", true));
     }
 
     @Test
@@ -155,9 +169,10 @@ class TestPerWorldSettingsService {
     }
 
     @Test
-    void newWorldFileHasOnlyListKeys() {
+    void newWorldFileHasOnlyListKeys() throws Exception {
         World fresh = server.addSimpleWorld("world_fresh");
         service.getFile(fresh).delete();
+        writeWorlds("whitelist:\n  enable: false\n");
         service.forceSaveOnLoad = true;
 
         service.load(fresh);
@@ -165,7 +180,7 @@ class TestPerWorldSettingsService {
         File file = service.getFile(fresh);
         Assertions.assertTrue(file.exists());
         Set<String> keys = YamlConfiguration.loadConfiguration(file).getKeys(false);
-        Assertions.assertEquals(new HashSet<>(Arrays.asList("enabled", "disabled-items", "disabled-addons", "disabled-effects")), keys);
+        Assertions.assertEquals(new HashSet<>(Arrays.asList("disabled-items", "disabled-addons", "disabled-effects")), keys);
         Assertions.assertTrue(service.isEnabled(fresh, item));
         Assertions.assertTrue(service.isEffectEnabled(fresh, SlimefunEffect.RADIATION));
     }
@@ -208,5 +223,71 @@ class TestPerWorldSettingsService {
         disabled = YamlConfiguration.loadConfiguration(service.getFile(worldA)).getStringList("disabled-items");
         Assertions.assertTrue(disabled.contains("NOT_REGISTERED_ID"));
         Assertions.assertFalse(disabled.contains("PWS_TEST_ITEM"));
+    }
+
+    @Test
+    void worldsYmlWhitelistSwitchesOtherWorldsOff() throws Exception {
+        writeWorlds("whitelist:\n  enable: true\n  worlds: [WORLD_A]\nblacklist:\n  enable: false\n  worlds: [world_a]\n");
+        service.reload();
+
+        Assertions.assertTrue(service.isWorldEnabled(worldA));
+        Assertions.assertTrue(service.isEnabled(worldA, item));
+
+        Assertions.assertFalse(service.isWorldEnabled(worldB));
+        Assertions.assertFalse(service.isEnabled(worldB, item));
+        Assertions.assertFalse(service.isEffectEnabled(worldB, SlimefunEffect.RADIATION));
+        Assertions.assertFalse(service.isAddonEnabled(worldB, plugin));
+    }
+
+    @Test
+    void worldsYmlBlacklistAndReload() throws Exception {
+        writeWorlds("whitelist:\n  enable: false\n  worlds: []\nblacklist:\n  enable: true\n  worlds: [world_b]\n");
+        service.reload();
+
+        Assertions.assertTrue(service.isEnabled(worldA, item));
+        Assertions.assertFalse(service.isEnabled(worldB, item));
+
+        writeWorlds("whitelist:\n  enable: false\n  worlds: []\nblacklist:\n  enable: false\n  worlds: [world_b]\n");
+        service.reload();
+        Assertions.assertTrue(service.isEnabled(worldB, item));
+    }
+
+    @Test
+    void perWorldListsStillApplyInAllowedWorlds() throws Exception {
+        writeWorlds("whitelist:\n  enable: true\n  worlds: [world_a, world_b]\n");
+        write(worldA, "disabled-items: [PWS_TEST_ITEM]\n");
+        service.reload();
+
+        Assertions.assertTrue(service.isWorldEnabled(worldA));
+        Assertions.assertFalse(service.isEnabled(worldA, item));
+        Assertions.assertTrue(service.isEnabled(worldB, item));
+    }
+
+    @Test
+    void worldsYmlIsCreatedWithTheDefaultOnFirstLoad() throws Exception {
+        service.forceSaveOnLoad = true;
+        service.reload();
+
+        File file = service.getWorldsFile();
+        Assertions.assertTrue(file.exists());
+        Assertions.assertEquals(WorldsFile.DEFAULT_CONTENT, Files.readString(file.toPath()));
+
+        // world_a is not in the default whitelist
+        Assertions.assertFalse(service.isWorldEnabled(worldA));
+        file.delete();
+    }
+
+    @Test
+    void missingWorldsYmlInUnitTestsAllowsEverything() {
+        service.reload();
+
+        Assertions.assertFalse(service.getWorldsFile().exists());
+        Assertions.assertTrue(service.isWorldEnabled(worldA));
+    }
+
+    @Test
+    void worldNamedWorldsDoesNotClashWithWorldsYml() {
+        World worlds = server.addSimpleWorld("worlds");
+        Assertions.assertNotEquals(service.getWorldsFile(), service.getFile(worlds));
     }
 }

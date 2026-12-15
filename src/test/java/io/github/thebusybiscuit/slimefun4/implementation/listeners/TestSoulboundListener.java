@@ -56,8 +56,8 @@ class TestSoulboundListener {
 
     @ParameterizedTest
     @ValueSource(booleans = { true, false })
-    @DisplayName("Test if soulbound item is dropped if disabled")
-    void testItemDropIfItemDisabled(boolean enabled) {
+    @DisplayName("Soulbound item is kept on death even if it is disabled in the world")
+    void testItemKeptIfItemDisabledInWorld(boolean enabled) {
         PlayerMock player = server.addPlayer();
 
         SlimefunItemStack item = new SlimefunItemStack("SOULBOUND_ITEM_" + (enabled ? "ENABLED" : "DISABLED"), Material.DIAMOND_SWORD, "&5Soulbound Sword");
@@ -72,8 +72,8 @@ class TestSoulboundListener {
         player.setHealth(0);
 
         server.getPluginManager().assertEventFired(EntityDeathEvent.class, event -> {
-            // If the item is enabled, we don't want it to drop.
-            return enabled == !event.getDrops().contains(item.item());
+            // Soulbound is never affected by world settings, so it never drops
+            return !event.getDrops().contains(item.item());
         });
         Slimefun.getRegistry().getEnabledSlimefunItems().remove(soulboundItem);
     }

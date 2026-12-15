@@ -50,13 +50,19 @@ public final class WorldSettings {
      */
     @Nonnull
     public static WorldSettings fromConfig(@Nonnull Config config, @Nonnull String worldName, @Nonnull Collection<SlimefunItem> items, @Nonnull Logger logger) {
-        config.setDefaultValue("enabled", true);
         config.setDefaultValue("disabled-items", Collections.emptyList());
         config.setDefaultValue("disabled-addons", Collections.emptyList());
         config.setDefaultValue("disabled-effects", Collections.emptyList());
 
         String prefix = "world-settings/" + worldName + ".yml: ";
-        boolean enabled = parseEnabled(config.getConfiguration().get("enabled"), prefix, logger);
+        Object rawEnabled = config.getConfiguration().get("enabled");
+
+        // The on/off switch now lives in worlds.yml. An old "enabled: false" line still works.
+        boolean enabled = rawEnabled == null || parseEnabled(rawEnabled, prefix, logger);
+
+        if (!enabled) {
+            logger.log(Level.WARNING, prefix + "'enabled: false' switches Slimefun off in this world. Please list the world in worlds.yml (whitelist or blacklist) instead and remove this line.");
+        }
         Set<String> warned = new HashSet<>();
 
         Set<String> knownIds = new HashSet<>();
