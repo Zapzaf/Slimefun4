@@ -169,20 +169,31 @@ class TestPerWorldSettingsService {
     }
 
     @Test
-    void newWorldFileHasOnlyListKeys() throws Exception {
+    void noFileIsCreatedForNewWorlds() throws Exception {
         World fresh = server.addSimpleWorld("world_fresh");
         service.getFile(fresh).delete();
         writeWorlds("whitelist:\n  enable: false\n");
         service.forceSaveOnLoad = true;
 
         service.load(fresh);
+        service.reload();
 
-        File file = service.getFile(fresh);
-        Assertions.assertTrue(file.exists());
-        Set<String> keys = YamlConfiguration.loadConfiguration(file).getKeys(false);
-        Assertions.assertEquals(new HashSet<>(Arrays.asList("disabled-items", "disabled-addons", "disabled-effects")), keys);
+        // worlds.yml decides where Slimefun works, so new worlds (e.g. dungeon instances) get no empty file
+        Assertions.assertFalse(service.getFile(fresh).exists());
         Assertions.assertTrue(service.isEnabled(fresh, item));
         Assertions.assertTrue(service.isEffectEnabled(fresh, SlimefunEffect.RADIATION));
+    }
+
+    @Test
+    void existingFileIsNotRewrittenOnLoad() throws Exception {
+        write(worldA, "disabled-items: [PWS_TEST_ITEM]\n");
+        service.forceSaveOnLoad = true;
+
+        service.load(worldA);
+        service.reload();
+
+        Assertions.assertEquals("disabled-items: [PWS_TEST_ITEM]\n", Files.readString(service.getFile(worldA).toPath()));
+        Assertions.assertFalse(service.isEnabled(worldA, item));
     }
 
     @Test

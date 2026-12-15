@@ -4,6 +4,7 @@ This file lists everything this fork changes compared to the upstream
 [Slimefun4](https://github.com/Slimefun/Slimefun4) `experimental` branch (base commit `5374034c8`).
 The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork leaves untouched.
 
+- [v4.9-fork.14 (16 Dec 2026)](#v49-fork14-16-dec-2026)
 - [v4.9-fork.13 (16 Dec 2026)](#v49-fork13-16-dec-2026)
 - [v4.9-fork.12 (13 Dec 2026)](#v49-fork12-13-dec-2026)
 - [v4.9-fork.11 (12 Dec 2026)](#v49-fork11-12-dec-2026)
@@ -23,6 +24,26 @@ The upstream history is kept in [CHANGELOG.md](CHANGELOG.md), which this fork le
   - [Build and test changes](#build-and-test-changes)
   - [Known issues](#known-issues)
   - [Which jar to use](#which-jar-to-use)
+
+## v4.9-fork.14 (16 Dec 2026)
+
+#### Changes
+* Slimefun no longer creates a settings file for every world in `world-settings/`. Since `worlds.yml` decides in which
+  worlds Slimefun works, a per-world file is only needed to block specific items, addons or effects in one world. So
+  new worlds, e.g. every dungeon instance, no longer leave an empty file behind
+  * Existing files keep working and are no longer rewritten when they are loaded
+  * Files that only contain the three empty lists can be deleted
+  * To block something in one world, create `world-settings/<world>.yml` yourself, e.g.:
+
+    ```yaml
+    disabled-items: [JETPACK]
+    disabled-effects: [RADIATION]
+    ```
+
+    Then run `/sf worlds reload`
+
+#### Tests
+* `TestPerWorldSettingsService`: no file is created for new worlds, and existing files are not rewritten on load
 
 ## v4.9-fork.13 (16 Dec 2026)
 

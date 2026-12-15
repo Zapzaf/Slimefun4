@@ -39,8 +39,6 @@ import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
  */
 public class PerWorldSettingsService {
 
-    private static final String[] LIST_KEYS = { "disabled-items", "disabled-addons", "disabled-effects" };
-
     private final Slimefun plugin;
     private final Map<UUID, WorldSettings> settings = new ConcurrentHashMap<>();
     private volatile WorldsFile worldsFile;
@@ -261,6 +259,7 @@ public class PerWorldSettingsService {
             }
         }
 
+        writeHeader(config, world);
         config.save();
     }
 
@@ -336,24 +335,15 @@ public class PerWorldSettingsService {
     @Nonnull
     private WorldSettings readFromFile(@Nonnull World world) {
         Config config = getConfig(world);
-        boolean isNew = !getFile(world).exists();
-        boolean missingKey = false;
 
-        for (String key : LIST_KEYS) {
-            missingKey |= !config.contains(key);
-        }
+        // Nothing is written here: worlds.yml decides where Slimefun works, so a world only has a file
+        // if an admin made one (or it was saved through the API). Missing keys count as empty lists.
+        return WorldSettings.fromConfig(config, world.getName(), Slimefun.getRegistry().getAllSlimefunItems(), plugin.getLogger());
+    }
 
+    private void writeHeader(@Nonnull Config config, @Nonnull World world) {
         config.getConfiguration().options().header("This file is used to disable things in the world '" + world.getName() + "'.\nWhether Slimefun works in this world at all is set in worlds.yml (whitelist / blacklist).\n\ndisabled-items: Slimefun item IDs that are disabled here, e.g. [JETPACK, NUCLEAR_REACTOR]\ndisabled-addons: addon names whose items are all disabled here, e.g. [ExoticGarden]\ndisabled-effects: any of RADIATION, ARMOR_EFFECTS, TALISMANS, CONSUMABLE_EFFECTS\n\nDisabled items are hidden from the Slimefun Guide, cannot be used or placed,\nand placed machines of these items are paused. Use '/sf worlds reload' to apply changes.");
         config.getConfiguration().options().copyHeader(true);
-
-        WorldSettings result = WorldSettings.fromConfig(config, world.getName(), Slimefun.getRegistry().getAllSlimefunItems(), plugin.getLogger());
-
-        // We don't actually wanna write to disk during a Unit test
-        if ((isNew || missingKey) && (forceSaveOnLoad || Slimefun.getMinecraftVersion() != MinecraftVersion.UNIT_TEST)) {
-            config.save();
-        }
-
-        return result;
     }
 
     @Nonnull
